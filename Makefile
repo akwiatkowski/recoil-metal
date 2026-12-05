@@ -174,7 +174,7 @@ configure:
 # changes, so configuring every time would only cost seconds for nothing.
 build:
 	@test -f $(BUILD)/CMakeCache.txt || $(MAKE) configure
-	mise exec -- cmake --build $(BUILD) -- -j $$(($(sysctl -n hw.ncpu) - 2))
+	mise exec -- cmake --build $(BUILD) -- -j $$((($(shell sysctl -n hw.ncpu) - 2)))
 
 test: build
 	mise exec -- ctest --test-dir $(BUILD) --output-on-failure
