@@ -84,8 +84,11 @@ formats, built test-first in modern C++, as both research and a C++ showcase.
 
 ## Verifying work
 
-- `mise exec -- ctest --test-dir build --output-on-failure` must be green
-  before any task is called done.
+- `make test` (the fast suite — `ctest --output-on-failure -LE sanity`) must be
+  green before any task is called done. `make test-sanity` runs the per-unit
+  sanity matrix (`tests/sanity/`, one generated file per shipped blueprint,
+  kill-and-turret contracts) — it is excluded from the fast suite by its ctest
+  label; run it when the sim's combat or turret paths changed.
 - Parsers are tested against **real files** from the FAR reference tree —
   never hand-crafted fixtures when the real thing is on disk.
 - Anything visual must run in the app. A screenshot or it didn't happen.
