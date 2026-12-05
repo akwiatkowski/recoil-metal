@@ -101,16 +101,17 @@ BAR_FLAGS = $(if $(BAR_GAME),--game "$(BAR_GAME)",) --map "$(BAR_RUNTIME_MAP)" -
             $(if $(BAR_ENGINE),--engine "$(BAR_ENGINE)",) $(if $(BAR_MESA),--mesa "$(BAR_MESA)",)
 
 .DEFAULT_GOAL := help
-.PHONY: help build configure test verify golden play play-from watch run run-fa view-bar \
-        skirmish battle match shot-fa shot-bar bench bench-fa bench-gl clean check-fa check-bar \
-        check-ai ai ai-play ai-report ai-sanity ai-matrix ai-matrix-report shot-ui \
+.PHONY: help build configure test test-sanity verify golden play play-from watch run run-fa \
+        view-bar skirmish battle match shot-fa shot-bar bench bench-fa bench-gl clean check-fa \
+        check-bar check-ai ai ai-play ai-report ai-sanity ai-matrix ai-matrix-report shot-ui \
         shot-engineer demo all-units unit-icons
 
 help:
 	@echo 'recoil-metal — make targets'
 	@echo
 	@echo '  build           configure and build'
-	@echo '  test            the whole suite'
+	@echo '  test            the fast suite — everything except the per-unit sanity matrix'
+	@echo '  test-sanity     the per-unit sanity matrix — one file per blueprint (slow)'
 	@echo '  test-content    strict content acceptance — no skips allowed'
 	@echo '  verify          replay the golden match — MATCH, or the tick it broke'
 	@echo '  golden          re-record it (only when the change was meant to alter the match)'
@@ -174,10 +175,18 @@ configure:
 # changes, so configuring every time would only cost seconds for nothing.
 build:
 	@test -f $(BUILD)/CMakeCache.txt || $(MAKE) configure
-	mise exec -- cmake --build $(BUILD) -- -j $$((($(shell sysctl -n hw.ncpu) - 2)))
+	mise exec -- cmake --build $(BUILD) -- -j $$(($(shell sysctl -n hw.ncpu) - 2))
 
 test: build
-	mise exec -- ctest --test-dir $(BUILD) --output-on-failure
+	mise exec -- ctest --test-dir $(BUILD) --output-on-failure -LE sanity
+
+# The slow suite: tests/sanity/<ID>.cpp — one test case per shipped blueprint,
+# kill-and-turret contracts with per-weapon derived budgets. Excluded from
+# `make test` by its ctest label; run it when the sim's combat or turret paths
+# changed, or on a schedule.
+.PHONY: test-sanity
+test-sanity: build
+	mise exec -- ctest --test-dir $(BUILD) --output-on-failure -L sanity
 
 .PHONY: test-upgrade-ui
 .PHONY: test-build-preview
