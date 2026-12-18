@@ -950,6 +950,7 @@ private:
         /// When set, the renderer's clock contributes nothing and each
         /// instance's phase is the whole answer — see UnitBatch.
         bool animationDrivenByInstance = false;
+        bool walkingTurret = false;
 
         /// When set, the diffuse texture's alpha is opacity rather than a
         /// team-colour mask, and the fragment shader cuts the fragment out

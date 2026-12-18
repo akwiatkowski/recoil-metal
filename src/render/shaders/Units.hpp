@@ -67,6 +67,7 @@ struct PoseUniforms {
     uint turretAim;
     uint instanceCapacity;
     uint secondaryCount;
+    uint walkingTurret;
     float4 yawPivot;    // xyz pivot; w unused
     float4 yawAxis;     // xyz unit axis; w unused
     float4 pitchPivot;  // xyz pivot; w unused
@@ -215,12 +216,40 @@ static float3 rotateBy(float4 q, float3 v) {
     return v + 2.0 * cross(u, t);
 }
 
+static BoneTransformIn sampleBone(const device BoneTransformIn* bones, uint index,
+                                  PoseUniforms p, float phase) {
+    if (p.poseCount <= 1 || p.duration <= 0.0) return bones[index];
+    // Walk through the seam; a deploy or reload instead holds its final key.
+    const float frame = p.unpackOneshot != 0
+        ? saturate(phase) * float(p.poseCount - 1u)
+        : fract(p.time / p.duration + phase) * float(p.poseCount);
+    const uint first = min(uint(frame), p.poseCount - 1u);
+    const float t = frame - float(first);
+    BoneTransformIn bone = bones[first * p.boneCount + index];
+    if (t == 0.0) return bone;
+    const uint next = first + 1u < p.poseCount ? first + 1u : 0u;
+    const BoneTransformIn other = bones[next * p.boneCount + index];
+    const float4 a = float4(bone.rotation);
+    const float4 b = float4(other.rotation);
+    // Same short-arc nlerp as Pose.cpp: q and -q denote the same rotation.
+    bone.rotation = packed_float4(normalize(mix(a, dot(a, b) < 0.0 ? -b : b, t)));
+    bone.translation = packed_float3(mix(float3(bone.translation), float3(other.translation), t));
+    return bone;
+}
+
 // Each ring slot stores its dense instances followed by the secondary joints.
-// A joint transforms the already animated bone before the primary ring and arm.
 static BoneTransformIn unitBone(const device BoneTransformIn* bones,
-                                const device UnitInstanceIn* instances,
-                                uint iid, uint boneIndex, PoseUniforms p) {
-    BoneTransformIn bone = bones[boneIndex];
+                                const device UnitInstanceIn* instances, uint iid,
+                                UnitVertexIn v, UnitInstanceIn inst, PoseUniforms p,
+                                thread float3& local) {
+    BoneTransformIn bone = sampleBone(bones, v.boneIndex, p, inst.animationPhase);
+    // Aim and recoil about the bind-space pivots, THEN move the whole
+    // assembly. Rotating this offset would orbit the gun around a fixed hip.
+    float3 walkOffset = float3(0.0);
+    if (p.walkingTurret != 0u && (bone.builderFlags & 8u) != 0u) {
+        walkOffset = float3(bone.translation);
+        bone.translation = packed_float3(0.0);
+    }
     const uint joint = bone.builderFlags >> 8u;
     if (joint != 0u && p.secondaryCount != 0u) {
         const device BoneTransformIn* palette =
@@ -233,6 +262,9 @@ static BoneTransformIn unitBone(const device BoneTransformIn* bones,
         bone.rotation = packed_float4(a.x * b.x - dot(a.yzw, b.yzw),
             a.x * b.yzw + b.x * a.yzw + cross(a.yzw, b.yzw));
     }
+    local = walkOffset + applyBuilderAim(
+        rotateBy(float4(bone.rotation), float3(v.position)) + float3(bone.translation),
+        bone, inst, p);
     return bone;
 }
 
@@ -274,24 +306,6 @@ constant float kSupComGlowMultiplier = 2.0;                   // glowMultiplier
 constant float3 kAeonPhongCoeff = float3(0.8, 0.85, 1.10);  // AeonPhongCoeff
 constant float kAeonLightScale = 0.6;                       // AeonPS dimmer
 
-/// Which keyframe an instance is on. Shared so the shadow pass poses a unit
-/// exactly as the visible pass does — a unit casting the shadow of a different
-/// frame of its walk cycle is the kind of wrongness nobody would think to look
-/// for.
-static uint poseIndexFor(PoseUniforms p, float animationPhase) {
-    if (p.poseCount <= 1 || p.duration <= 0.0) {
-        return 0;
-    }
-    // One-shot deploy: the phase IS the whole answer (cycles since the unit
-    // deployed), clamped to hold the last frame. No fract — looping a fold
-    // would refold the building forever.
-    if (p.unpackOneshot != 0) {
-        return min(uint(saturate(animationPhase) * float(p.poseCount)), p.poseCount - 1);
-    }
-    const float phase = fract(p.time / p.duration + animationPhase);
-    return min(uint(phase * float(p.poseCount)), p.poseCount - 1);
-}
-
 /// Rolls, pitches and yaws a model-space direction into world space. Applied to
 /// positions and normals alike, which is why it takes a direction and the
 /// caller adds the instance's position.
@@ -324,27 +338,9 @@ vertex UnitOut unitVertex(uint vid [[vertex_id]],
     const UnitVertexIn v = vertices[vid];
     const UnitInstanceIn inst = instances[iid];
 
-    // Which keyframe this INSTANCE is on. The whole buffer is bound and the
-    // pose is chosen here, per instance, rather than the CPU binding the buffer
-    // at one pose's offset for the whole batch — that gave every unit in a
-    // batch the same clock, so a squad walked in perfect lockstep.
-    //
-    // Still no per-frame CPU work and still nothing written: poses were baked
-    // once at upload (ADR-006), and the per-instance part is a constant offset
-    // added to a clock that advances by itself. fract, so a phase of any
-    // magnitude or sign lands somewhere sensible in the cycle.
-    const uint poseIndex = poseIndexFor(p, inst.animationPhase);
-
-    // The bone transform is applied here rather than baked into the vertices, so
-    // one vertex buffer serves every instance AND every frame of an animation.
-    // At rest this is a translation for Recoil content and the identity for
-    // Supreme Commander content, whose vertices are already posed
-    // (core/model/Pose.hpp); under animation it is the full rigid transform.
-    const BoneTransformIn bone = unitBone(bones, instances, iid,
-                                           poseIndex * p.boneCount + v.boneIndex, p);
+    float3 local;
+    const BoneTransformIn bone = unitBone(bones, instances, iid, v, inst, p, local);
     const float4 boneRotation = float4(bone.rotation);
-    const float3 local = applyBuilderAim(
-        rotateBy(boneRotation, float3(v.position)) + float3(bone.translation), bone, inst, p);
 
     // Roll (Z), then pitch (X), then yaw (Y). The C++ side computes pitch/roll
     // in the unit's local frame (after undoing yaw) so that the model's up axis

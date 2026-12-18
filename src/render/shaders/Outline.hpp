@@ -45,14 +45,9 @@ vertex float4 outlineVertex(uint vid [[vertex_id]],
     const uint source = selected[iid];
     const UnitInstanceIn inst = instances[source];
 
-    const uint poseIndex = poseIndexFor(p, inst.animationPhase);
-    const BoneTransformIn bone = unitBone(bones, instances, source,
-                                           poseIndex * p.boneCount + v.boneIndex, p);
+    float3 local;
+    const BoneTransformIn bone = unitBone(bones, instances, source, v, inst, p, local);
     const float4 boneRotation = float4(bone.rotation);
-    // The aim pose too: a silhouette traced around the REST pose would outline a
-    // barrel that is not where it is drawn.
-    const float3 local = applyBuilderAim(
-        rotateBy(boneRotation, float3(v.position)) + float3(bone.translation), bone, inst, p);
     const float3 world = unitOrient(local, inst) * inst.scale + float3(inst.position);
     const float3 worldNormal =
         unitOrient(applyBuilderAimNormal(rotateBy(boneRotation, float3(v.normal)), bone, inst, p),

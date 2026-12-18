@@ -4,6 +4,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "core/model/BuilderAim.hpp"
 #include "core/model/Pose.hpp"
 
 #include <cmath>
@@ -167,6 +168,47 @@ TEST_CASE("time interpolates between keyframes and wraps at the duration") {
     REQUIRE(rm::poseAt(model, animation, map, 2.0f)[1].translation[0] == Approx(10.0f));
     REQUIRE(rm::poseAt(model, animation, map, 3.0f)[1].translation[0] == Approx(15.0f));
     REQUIRE(rm::poseAt(model, animation, map, -1.0f)[1].translation[0] == Approx(15.0f));
+}
+
+TEST_CASE("baked clips respect authored time and deploy holds its real endpoint", "[pose]") {
+    const auto model = twoBoneModel(rm::Family::Recoil);
+    auto clip = staticAnimation(model, 2.0f);
+    clip.frames.insert(clip.frames.begin() + 1, clip.frames.front());
+    clip.frames[1].time = 0.5f;
+    clip.frames[1].bones[0].position[1] = 4.0f;
+    clip.frames[2].bones[0].position[1] = 10.0f;
+
+    // The middle GPU sample is at one second, not the unevenly timed second key.
+    const auto deploy = rm::bakePoses(model, clip, true);
+    REQUIRE(deploy.size() == 6);
+    CHECK(deploy[3].translation[1] == Approx(6.0f));
+    CHECK(deploy[5].translation[1] == Approx(10.0f));
+
+    // The final interval of a loop goes back to the start, not a held duplicate.
+    const auto loop = rm::bakePoses(model, clip, false);
+    REQUIRE(loop.size() == 4);
+    CHECK(loop[3].translation[1] == Approx(6.0f));
+}
+
+TEST_CASE("a walking ring follows its parent through the loop seam", "[pose][walk]") {
+    const auto model = twoBoneModel(rm::Family::SupremeCommander);
+    auto clip = staticAnimation(model, 1.0f);
+    clip.frames.insert(clip.frames.begin() + 1, clip.frames.front());
+    auto& mid = clip.frames[1];
+    mid.time = 0.5f;
+    mid.bones[0].rotation = aboutY(std::numbers::pi_v<float> / 2.0f);
+    mid.bones[0].position[1] = 2.0f;
+    // The gun's own swing cannot change the point it pivots about.
+    mid.bones[1].rotation = aboutY(-1.0f);
+    const std::array<std::uint32_t, 2> flags{0, rm::kTurretYawBone};
+    const auto track = rm::walkOffsets(model, clip, flags);
+    const auto offset = rm::walkOffsetAt(track, 0.75f);
+    CHECK(offset[0] == Approx(-5.0f));
+    CHECK(offset[1] == Approx(1.0f));
+    CHECK(offset[2] == Approx(-5.0f));
+    CHECK(rm::walkOffsetAt(track, -0.25f) == offset);
+    CHECK(rm::walkOffsetAt(track, 1.0f)[1] == 0.0f);
+    CHECK(rm::walkOffsetAt(track, 0.999f)[1] == Approx(0.004f).margin(1e-5f));
 }
 
 TEST_CASE("interpolated rotations stay unit length") {

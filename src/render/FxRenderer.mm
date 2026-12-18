@@ -247,14 +247,7 @@ void Renderer::encodeShadowPass(MTL::CommandBuffer* commandBuffer) noexcept {
             instanceSlot_ * batch.slotBytes(batch.instanceCapacity), kInstanceBufferIndex);
         encoder->setVertexBuffer(batch.boneBuffer, 0, kBoneBufferIndex);
 
-        PoseUniforms pose;
-        pose.poseCount = static_cast<std::uint32_t>(batch.poseCount);
-        pose.boneCount =
-            static_cast<std::uint32_t>(batch.boneStrideBytes / sizeof(BoneTransform));
-        pose.duration = batch.duration;
-        pose.time = batch.animationDrivenByInstance ? 0.0f : animationTime_;
-        setAimUniforms(pose, batch.builderAim, batch.turretAim,
-                       batch.instanceCapacity, batch.secondaryCount);
+        const auto pose = unitPoseUniforms(batch, animationTime_);
         encoder->setVertexBytes(&pose, sizeof(pose), kPoseUniformBufferIndex);
 
         encoder->drawIndexedPrimitives(MTL::PrimitiveType::PrimitiveTypeTriangle,

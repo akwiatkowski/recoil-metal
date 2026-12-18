@@ -312,19 +312,6 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
         }
         const Model& model = *batch.model;
 
-        // Every pose the batch will ever need, baked now and concatenated into
-        // one buffer: the rest pose alone, or one pose per keyframe when an
-        // animation is attached. Playing it back is then a buffer offset — no
-        // per-frame CPU work, and nothing writes to a buffer the GPU may still
-        // be reading from a frame in flight.
-        //
-        // restPose is where the two families' vertex conventions are reconciled
-        // (core/model/Pose.hpp): a translation for Recoil's bone-local vertices,
-        // the identity for Supreme Commander's model-space ones.
-        std::vector<BoneTransform> poses = restPose(model);
-        std::size_t poseCount = 1;
-        float duration = 0.0f;
-
         // A deploy animation stands in for a missing loop: statics do not walk,
         // so there is nothing to displace, and the one-shot flag (below) keeps
         // the fold from looping once it has played. The rack reload stands in
@@ -336,23 +323,11 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
         const bool unpackOneshot = animation != nullptr
             && ((animation == batch.unpackAnimation && batch.unpackOneshot)
                 || (animation == batch.reloadAnimation && batch.unpackAnimation == nullptr));
-        if (animation != nullptr && !animation->empty()) {
-            const std::vector<int> boneMap = mapBonesToAnimation(model, *animation);
-            const bool drivesAnything =
-                std::any_of(boneMap.begin(), boneMap.end(), [](int i) { return i >= 0; });
-
-            if (drivesAnything) {
-                poses.clear();
-                poses.reserve(model.bones.size() * animation->frames.size());
-                for (const sca::Frame& frame : animation->frames) {
-                    const std::vector<BoneTransform> pose =
-                        poseAt(model, *animation, boneMap, frame.time);
-                    poses.insert(poses.end(), pose.begin(), pose.end());
-                }
-                poseCount = animation->frames.size();
-                duration = animation->duration;
-            }
-        }
+        // One contiguous immutable clip. The shader blends adjacent poses
+        // per instance; no CPU pose evaluation or buffer writes during play.
+        auto poses = animation ? bakePoses(model, *animation, unpackOneshot) : restPose(model);
+        const std::size_t poseCount = poses.size() / model.bones.size();
+        const float duration = poseCount > 1 ? animation->duration : 0.0f;
 
         if (batch.builderAim.boneFlags.size() == model.bones.size()) {
             for (std::size_t pose = 0; pose < poseCount; ++pose) {
@@ -369,8 +344,16 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
             for (std::size_t bone = 0;
                  bone < batch.turretAim.boneFlags.size() && bone < model.bones.size();
                  ++bone) {
-                poses[pose * model.bones.size() + bone].builderFlags |=
-                    batch.turretAim.boneFlags[bone];
+                auto& transform = poses[pose * model.bones.size() + bone];
+                const auto flags = batch.turretAim.boneFlags[bone];
+                transform.builderFlags |= flags;
+                // The walk may swing the arms through a large arc. Keep
+                // the ring attached to the hips, but let the live joints
+                // alone orient its subtree, including a firing barrel.
+                if (!batch.turretWalk.empty() && (flags & kTurretYawBone) != 0) {
+                    transform.rotation = {1, 0, 0, 0};
+                    transform.translation = batch.turretWalk[pose];
+                }
             }
         }
         // The low byte belongs to the primary, arm and recoil. Higher bits
@@ -401,6 +384,7 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
         uploaded.insectLookup = batch.insectLookup;
         uploaded.supremeCommanderShading = model.family == Family::SupremeCommander;
         uploaded.animationDrivenByInstance = batch.animationDrivenByInstance;
+        uploaded.walkingTurret = !batch.turretWalk.empty();
         uploaded.unpackOneshot = unpackOneshot;
         uploaded.poseCount = poseCount;
         uploaded.boneStrideBytes = model.bones.size() * sizeof(BoneTransform);

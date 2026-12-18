@@ -282,9 +282,7 @@ struct PoseUniforms {
     std::uint32_t turretAim = 0;
     std::uint32_t instanceCapacity = 0;
     std::uint32_t secondaryCount = 0;
-    /// MSL pads the header to float4 alignment before yawPivot; C++ needs the
-    /// pad written out because std::array<float,4> is only 4-aligned.
-    float pad = 0.0f;
+    std::uint32_t walkingTurret = 0;
     std::array<float, 4> yawPivot{};
     std::array<float, 4> yawAxis{};
     std::array<float, 4> pitchPivot{};
@@ -301,14 +299,21 @@ static_assert(offsetof(PoseUniforms, yawPivot) == 48, "builder vectors start on 
 static_assert(offsetof(PoseUniforms, turretYawPivot) == 112,
               "turret vectors start on float4 alignment");
 
-// One batch, TWO aim rigs: the builder arm owns bits 0-2 and instance angles
-// builderYaw/Pitch, the turret owns bits 3-5 and turretYaw/Pitch. A unit like
-// the ACU carries both, and their bone subtrees never overlap.
-inline void setAimUniforms(PoseUniforms& pose, const BuilderAimRig& rig,
-                           const BuilderAimRig& turretRig, std::size_t instanceCapacity,
-                           std::size_t secondaryCount) noexcept {
-    pose.instanceCapacity = static_cast<std::uint32_t>(instanceCapacity);
-    pose.secondaryCount = static_cast<std::uint32_t>(secondaryCount);
+// Outline, shadow and colour must use the same clock, joints and recoil.
+[[nodiscard]] inline PoseUniforms unitPoseUniforms(const auto& batch, float time) noexcept {
+    PoseUniforms pose;
+    pose.poseCount = static_cast<std::uint32_t>(batch.poseCount);
+    pose.boneCount = static_cast<std::uint32_t>(batch.boneStrideBytes / sizeof(BoneTransform));
+    pose.duration = batch.duration;
+    pose.time = batch.animationDrivenByInstance ? 0.0f : time;
+    pose.instanceCapacity = static_cast<std::uint32_t>(batch.instanceCapacity);
+    pose.secondaryCount = static_cast<std::uint32_t>(batch.secondaryCount);
+    pose.recoilDistance = batch.recoilDistance;
+    pose.telescopeDistance = batch.telescopeDistance;
+    pose.unpackOneshot = batch.unpackOneshot ? 1u : 0u;
+    pose.walkingTurret = batch.walkingTurret ? 1u : 0u;
+    const auto& rig = batch.builderAim;
+    const auto& turretRig = batch.turretAim;
     if (rig.exists()) {
         pose.builderAim = 1;
         for (std::size_t i = 0; i < 3; ++i) {
@@ -329,6 +334,7 @@ inline void setAimUniforms(PoseUniforms& pose, const BuilderAimRig& rig,
             pose.turretPitch2Axis[i] = turretRig.pitch2Axis[i];
         }
     }
+    return pose;
 }
 // The splat's own constant buffer, kept separate from the shared Uniforms
 // rather than appended to it: Uniforms' layout is pinned by static_asserts that

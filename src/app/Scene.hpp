@@ -1405,27 +1405,12 @@ struct UnitScene {
                 ? rm::teamColour(static_cast<std::size_t>(owner))
                 : rm::kTeamColours[0];
 
-        // The walk cycle, paced by ground covered rather than by wall time — a unit pivoting
-        // on the spot or standing still must not keep striding. Zero for a type with no
-        // animation, which is every structure. The distance is INTERPOLATED, so a leg no longer
-        // steps at the tick rate either. The RESOLVED batch — an LOD substitution has the
-        // coarse clip's duration, and `batches[type]` was only right while type == batch
-        // (`#3090` ended that).
-        const float duration = batch < batches.size() && batches[batch].animation != nullptr
-                                   ? batches[batch].animation->duration
-                                   : 0.0f;
-        const float walkRate = batch < batches.size()
-                                   ? batches[batch].animationWalkRate
-                                   : 1.0f;
-        const float speed =
-            unit.speedPerTick * static_cast<float>(gAppTickRate.ticksPerSecond());
-        // One cycle covers the ground a unit moving at top speed crosses while
-        // the clip plays at its authored rate — `AnimationWalkRate` faster than
-        // 1 means the legs were drawn for a shorter stride.
-        const float strideElmos =
-            walkRate > 0.0f ? speed * duration / walkRate : 0.0f;
-        if (strideElmos > 0.0f) {
-            instance.animationPhase = unit.distanceTravelledElmos / strideElmos;
+        // Both LODs use the type's primary stride. Interpolate distance before
+        // converting it to cycles, so stopping or crossing a loop never rewinds.
+        if (batch < batches.size()) {
+            instance.animationPhase = batches[batch].walkPhase(
+                unit.distanceTravelledElmos,
+                unit.speedPerTick * static_cast<float>(gAppTickRate.ticksPerSecond()));
         }
 
         return instance;

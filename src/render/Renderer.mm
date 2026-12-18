@@ -1365,17 +1365,7 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                 instanceSlot_ * batch.slotBytes(batch.instanceCapacity), kInstanceBufferIndex);
             encoder->setVertexBuffer(batch.boneBuffer, 0, kBoneBufferIndex);
 
-            PoseUniforms pose;
-            pose.poseCount = static_cast<std::uint32_t>(batch.poseCount);
-            pose.boneCount =
-                static_cast<std::uint32_t>(batch.boneStrideBytes / sizeof(BoneTransform));
-            pose.duration = batch.duration;
-            pose.time = batch.animationDrivenByInstance ? 0.0f : animationTime_;
-            setAimUniforms(pose, batch.builderAim, batch.turretAim,
-                           batch.instanceCapacity, batch.secondaryCount);
-            pose.recoilDistance = batch.recoilDistance;
-            pose.telescopeDistance = batch.telescopeDistance;
-            pose.unpackOneshot = batch.unpackOneshot ? 1u : 0u;
+            const auto pose = unitPoseUniforms(batch, animationTime_);
             encoder->setVertexBytes(&pose, sizeof(pose), kPoseUniformBufferIndex);
 
             encoder->drawIndexedPrimitives(MTL::PrimitiveType::PrimitiveTypeTriangle,
@@ -1492,17 +1482,7 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
             // at a pose offset here is what used to force them into lockstep.
             encoder->setVertexBuffer(batch.boneBuffer, 0, kBoneBufferIndex);
 
-            PoseUniforms pose;
-            pose.poseCount = static_cast<std::uint32_t>(batch.poseCount);
-            pose.boneCount = static_cast<std::uint32_t>(
-                batch.boneStrideBytes / sizeof(BoneTransform));
-            pose.duration = batch.duration;
-            // Zero hands the whole decision to the instances — see UnitBatch.
-            setAimUniforms(pose, batch.builderAim, batch.turretAim,
-                           batch.instanceCapacity, batch.secondaryCount);
-            pose.recoilDistance = batch.recoilDistance;
-            pose.telescopeDistance = batch.telescopeDistance;
-            pose.unpackOneshot = batch.unpackOneshot ? 1u : 0u;
+            const auto pose = unitPoseUniforms(batch, animationTime_);
             encoder->setVertexBytes(&pose, sizeof(pose), kPoseUniformBufferIndex);
 
             // One call for every instance — the whole point of the instance

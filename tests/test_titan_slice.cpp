@@ -449,9 +449,13 @@ TEST_CASE("the Titan aims, kicks and strides in a live tick", "[slice][behavior]
         const rm::BuilderAimAngles simAim{
             .yaw = rm::sim::radiansFromBrad(ownMotion.turretYaw),
             .pitch = rm::sim::radiansFromBrad(ownMotion.turretPitch)};
-        const std::array<float, 3> truModel = rm::applyBuilderAim(
+        auto truModel = rm::applyBuilderAim(
             rig.rig.pitchPivot,
             rm::kTurretYawBone | rm::kTurretPitchBone, rig.rig, simAim);
+        const auto& walkTrack = scene.batches[0].turretWalk;
+        REQUIRE_FALSE(walkTrack.empty());
+        const auto hip = rm::walkOffsetAt(walkTrack, 0.0f);
+        for (std::size_t axis = 0; axis < 3; ++axis) truModel[axis] += hip[axis];
         const auto& ehull = scene.store.transforms()[shooter.index];
         constexpr float radiansPerBrad = 6.283185307179586f / 65536;
         const rm::InstancePlacement at{
@@ -504,6 +508,40 @@ TEST_CASE("the Titan aims, kicks and strides in a live tick", "[slice][behavior]
             (axis[0] * toTarget[0] + axis[1] * toTarget[1] + axis[2] * toTarget[2])
             / axisLen / tgtLen;
         CHECK(cosTarget > 0.995f);
+
+        // Hold both aimed arms and the kick fixed while the legs advance half
+        // a key. The muzzle follows the moving torso pivot, not the authored
+        // arm swing, and yaw must not rotate the displacement a second time.
+        const auto ring = std::ranges::find_if(rig.rig.boneFlags, [](std::uint32_t flags) {
+            return (flags & rm::kTurretYawBone) != 0;
+        });
+        REQUIRE(ring != rig.rig.boneFlags.end());
+        const auto index = static_cast<std::size_t>(ring - rig.rig.boneFlags.begin());
+        const auto mapping = rm::mapBonesToAnimation(*model, *walk);
+        const auto mount = [&](float time) {
+            const auto pose = rm::poseAt(*model, *walk, mapping, time);
+            auto pivot = rm::rotateByQuaternion(pose[index].rotation, rig.rig.yawPivot);
+            for (std::size_t i = 0; i < 3; ++i) pivot[i] += pose[index].translation[i];
+            return pivot;
+        };
+        const auto first = mount(0.0f);
+        const auto next = mount(walk->frames[1].time);
+        const float halfKey = 0.5f / static_cast<float>(walk->frames.size() - 1);
+        for (int barrel : {0, 1}) {
+            rm::UnitInstance frame{};
+            frame.turretYaw = 1.25f;
+            frame.turretPitch = -0.3f;
+            frame.turretPitch2 = 0.2f;
+            frame.recoil = 0.6f;
+            const auto a = scene.weaponMuzzle(shooter, ekey, barrel, &frame);
+            frame.animationPhase = halfKey;
+            const auto b = scene.weaponMuzzle(shooter, ekey, barrel, &frame);
+            REQUIRE(a);
+            REQUIRE(b);
+            for (std::size_t i = 0; i < 3; ++i)
+                CHECK((*b)[i] - (*a)[i] ==
+                      Approx((next[i] - first[i]) * def->meshToElmos * 0.5f).margin(1e-4f));
+        }
         // Sampled shots were launched FROM a posed muzzle — `visualOrigin` is
         // a barrel tip, not hull centre. Two manipulators alternate, so either
         // muzzle answers.
@@ -560,24 +598,26 @@ TEST_CASE("the Titan aims, kicks and strides in a live tick", "[slice][behavior]
     REQUIRE(muzzle.has_value());
     INFO("muzzle at (" << (*muzzle)[0] << "," << (*muzzle)[1] << "," << (*muzzle)[2]
                        << ")");
-    CHECK((*muzzle)[0] < 198.0f);
-    CHECK(std::abs((*muzzle)[2] - 200.0f) < 5.0f);
-    // The trail resolver defers to the shot's recorded launch point for a
-    // mounted weapon — `visualOrigin` IS the posed muzzle, so the stronger
-    // check is that the sim and the presentation landed on the same point.
-    const auto trail =
-        scene.trailOrigin(shooter, def->weapons[rig.weapon].projectileId);
-    CHECK_FALSE(trail.has_value());
+    // The stationary unit holds the first walk key. Measure the traverse
+    // relative to the moving ring, not the simulation's unanimated origin.
+    const auto sway = rm::boneWorldPosition(
+        {.translation = rm::walkOffsetAt(scene.batches[0].turretWalk, 0.0f)},
+        {.rotationY = gotRotY, .scale = def->meshToElmos});
+    CHECK((*muzzle)[0] - sway[0] < 198.0f);
+    CHECK(std::abs((*muzzle)[2] - sway[2] - 200.0f) < 5.0f);
+    const auto& projectile = def->weapons[rig.weapon].projectileId;
+    CHECK(scene.trailOrigin(shooter, projectile) == muzzle);
     const auto muzzle2 = scene.weaponMuzzle(shooter, key, 1);
     REQUIRE(muzzle2.has_value());
+    CHECK(scene.trailOrigin(shooter, projectile, static_cast<int>(rig.weapon), 1) == muzzle2);
     bool sawMuzzleShot = false;
     for (const std::array<float, 3>& origin : westOrigins) {
         sawMuzzleShot = true;
         // Same sampled-origin assertion as the east block: it is the muzzle
         // at fire time, retained after the fast projectile has impacted.
         const auto matches = [&](const std::array<float, 3>& m) {
-            return std::abs(origin[0] - m[0]) < 3.0f
-                   && std::abs(origin[2] - m[2]) < 3.0f;
+            return std::abs(origin[0] + sway[0] - m[0]) < 3.0f
+                   && std::abs(origin[2] + sway[2] - m[2]) < 3.0f;
         };
         const bool fromAPosedMuzzle = matches(*muzzle) || matches(*muzzle2);
         CHECK(fromAPosedMuzzle);
