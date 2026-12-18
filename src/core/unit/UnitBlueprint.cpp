@@ -99,17 +99,7 @@ constexpr float kAnyDepthElmos = 100000.0f;
 }
 
 [[nodiscard]] unitdef::BoneRef boneRef(const lua::Value& table, std::string_view key) {
-    unitdef::BoneRef ref;
-    const lua::Value* value = table.find(key);
-    if (value == nullptr) {
-        return ref;
-    }
-    if (const std::optional<std::string_view> name = value->asString()) {
-        ref.name = *name;
-    } else if (const std::optional<double> index = value->asNumber(); index && *index >= 0.0) {
-        ref.index = static_cast<int>(*index);
-    }
-    return ref;
+    return unitdef::BoneRef::from(table.find(key));
 }
 
 /// A boolean field, defaulting to false.

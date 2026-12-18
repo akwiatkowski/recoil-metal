@@ -100,6 +100,20 @@ inline constexpr std::int32_t kHalfTurnBrads = 32768;
         std::lround(std::max(0.0f, degrees) * (65536.0 / 360.0)));
 }
 
+/// Builder and weapon tables both accept an SCM bone name or a zero-based index.
+struct BoneRef {
+    std::string name;
+    int index = -1;
+
+    [[nodiscard]] bool present() const noexcept { return !name.empty() || index >= 0; }
+    [[nodiscard]] static BoneRef from(const lua::Value* value);
+};
+
+struct WeaponRack {
+    BoneRef bone;
+    std::vector<BoneRef> muzzles;
+};
+
 struct Weapon {
     std::string label;  ///< the blueprint's own `Label`, for messages
 
@@ -445,6 +459,8 @@ struct Weapon {
     /// app-side beside `visualMuzzleOffset`. The sim reads the posed position from
     /// the turret mount it is published into.
     std::optional<std::array<float,3>> visualMuzzle2Offset;
+    std::vector<WeaponRack> racks; ///< All authored launch exits, in salvo order.
+    bool rackSlavedToTurret = false;
     std::string recoilBone;       ///< first rack's `RackBone`
     float recoilDistanceMesh = 0.0f;  ///< as-authored `RackRecoilDistance` (negative = backward); 0 = no recoil
     float recoilReturnSpeedMeshPerSecond = 0.0f;  ///< 0 = unauthored (only 6 weapons state one)

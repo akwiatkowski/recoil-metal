@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace rm::unitdef {
@@ -93,6 +94,16 @@ int Weapon::reloadTicks(sim::TickRate rate) const noexcept {
     // to do so itself: a weapon whose interval rounds to zero fires every tick, which is a
     // different mechanic rather than a fast one.
     return static_cast<int>(rate.ticks(sim::seconds(1.0f / rateOfFire)));
+}
+
+BoneRef BoneRef::from(const lua::Value* value) {
+    if (!value) return {};
+    if (const auto name = value->asString()) return {.name = std::string{*name}};
+    if (const auto index = value->asNumber(); index && *index >= 0
+        && *index <= std::numeric_limits<int>::max() && std::floor(*index) == *index) {
+        return {.index = static_cast<int>(*index)};
+    }
+    return {};
 }
 
 std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSource) {
@@ -311,15 +322,8 @@ std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSour
         // The muzzle's bone: the turret's, or the first rack's first muzzle. A name for
         // the app to resolve against the skeleton — see Weapon::muzzleBone.
         weapon.muzzleBone = std::string{entry.stringAt("TurretBoneMuzzle").value_or("")};
-        if (weapon.muzzleBone.empty()) {
-            if (const lua::Value* racks = entry.find("RackBones");
-                racks != nullptr && !racks->items.empty()) {
-                if (const lua::Value* muzzles = racks->items.front().find("MuzzleBones");
-                    muzzles != nullptr && !muzzles->items.empty()) {
-                    weapon.muzzleBone =
-                        std::string{muzzles->items.front().asString().value_or("")};
-                }
-            }
+        if (const auto* slaved = entry.find("RackSlavedToTurret")) {
+            weapon.rackSlavedToTurret = slaved->asBoolean().value_or(false);
         }
         // Script-driven manipulator specs: turret bones and slew rates, the first
         // rack's recoil/telescope bones and distances, and animation paths. Names for
@@ -348,8 +352,21 @@ std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSour
             std::string{entry.stringAt("TurretBoneDualMuzzle").value_or("")};
         if (const lua::Value* racks = entry.find("RackBones");
             racks != nullptr && !racks->items.empty()) {
+            weapon.racks.reserve(racks->items.size());
+            for (const auto& row : racks->items) {
+                auto& parsed = weapon.racks.emplace_back();
+                parsed.bone = BoneRef::from(row.find("RackBone"));
+                if (const auto* exits = row.find("MuzzleBones")) {
+                    parsed.muzzles.reserve(exits->items.size());
+                    for (const auto& exit : exits->items)
+                        parsed.muzzles.push_back(BoneRef::from(&exit));
+                }
+            }
+            const auto& first = weapon.racks.front();
+            if (weapon.muzzleBone.empty() && !first.muzzles.empty())
+                weapon.muzzleBone = first.muzzles.front().name;
+            weapon.recoilBone = first.bone.name;
             const lua::Value& rack = racks->items.front();
-            weapon.recoilBone = std::string{rack.stringAt("RackBone").value_or("")};
             if (const lua::Value* hidden = rack.find("HideMuzzle");
                 hidden != nullptr && hidden->boolean) {
                 weapon.hideMuzzle = true;

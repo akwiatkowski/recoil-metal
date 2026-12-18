@@ -631,46 +631,96 @@ rm::sim::MoveState motionFor(const rm::unitdef::UnitDef& def, int armyIndex) {
     return motion;
 }
 
+static const rm::ModelBone* weaponBone(const rm::Model& model, std::string_view name) {
+    if (name.empty()) return nullptr;
+    const auto exact = std::ranges::find(model.bones, name, &rm::ModelBone::name);
+    if (exact != model.bones.end()) return &*exact;
+    for (const auto& bone : model.bones) {
+        if (std::ranges::equal(bone.name, name, [](unsigned char a, unsigned char b) {
+                return std::tolower(a) == std::tolower(b);
+            })) return &bone;
+    }
+    return nullptr;
+}
+
+static const rm::ModelBone* bindWeaponBone(const rm::Model& model, rm::unitdef::BoneRef& ref) {
+    if (ref.index >= 0) {
+        const auto index = static_cast<std::size_t>(ref.index);
+        if (index >= model.bones.size()) return nullptr;
+        ref.name = model.bones[index].name;
+        return &model.bones[index];
+    }
+    const auto* bone = weaponBone(model, ref.name);
+    if (bone) ref.name = bone->name;
+    return bone;
+}
+
+void resolveWeaponBones(rm::unitdef::UnitDef& def, const rm::Model& model) {
+    for (auto& gun : def.weapons) {
+        if (gun.racks.empty()) continue;
+        for (auto& rack : gun.racks) {
+            const auto* base = bindWeaponBone(model, rack.bone);
+            const rm::ModelBone* tip = nullptr;
+            bool siblings = true;
+            for (auto& exit : rack.muzzles) {
+                const auto* bone = bindWeaponBone(model, exit);
+                if (!bone || (tip && tip->parent != bone->parent)) siblings = false;
+                tip = bone;
+            }
+            // Inert racks can name a hatch or barrel omitted from the mesh.
+            // Use the exits' actual common support, never a similarly named
+            // barrel on a different turret. A sliding rack must resolve itself.
+            if (base || gun.recoilDistanceMesh != 0 || !siblings || !tip
+                || rack.bone.name.empty() || tip->parent < 0) continue;
+            const auto& parent = model.bones[static_cast<std::size_t>(tip->parent)];
+            if (parent.parent < 0 && gun.turreted) continue;
+            // A fixed single launch port bolted directly to the hull is its own rack.
+            rack.bone.name = parent.parent < 0 && rack.muzzles.size() == 1
+                                 ? tip->name : parent.name;
+        }
+        const auto& first = gun.racks.front();
+        gun.recoilBone = first.bone.name;
+        if (first.muzzles.empty()) continue;
+        const auto& exit = first.muzzles.front().name;
+        if (gun.muzzleBone.empty()) gun.muzzleBone = exit;
+        if (gun.turreted || !weaponBone(model, exit) || !weaponBone(model, first.bone.name)) continue;
+
+        // A fixed launcher can inherit obsolete turret markers from a different
+        // mesh. Its explicit RackBones row defines the actual launch attachment.
+        if (!weaponBone(model, gun.muzzleBone)) gun.muzzleBone = exit;
+        if (!gun.turretPitchBone.empty() && !weaponBone(model, gun.turretPitchBone))
+            gun.turretPitchBone = first.bone.name;
+        if (!gun.turretYawBone.empty() && !weaponBone(model, gun.turretYawBone))
+            gun.turretYawBone = first.bone.name;
+    }
+}
+
 /// Resolves each weapon's muzzle bone against the model's skeleton — the one moment both
 /// the blueprint's bone NAME and the model's bone POSITIONS are in hand. The height is the
 /// bone's rest-pose global Y scaled into elmos; anything at ground level or below keeps the
 /// sim's fallback constant, because a muzzle in the floor is a modelling accident and not a
 /// firing solution. Case-insensitive, as the corpus's bone spelling is not reliable.
 void resolveMuzzleBones(rm::unitdef::UnitDef& def, const rm::Model& model) {
-    const auto sameName = [](std::string_view a, std::string_view b) {
-        return a.size() == b.size()
-               && std::equal(a.begin(), a.end(), b.begin(), [](unsigned char x, unsigned char y) {
-                      return std::tolower(x) == std::tolower(y);
-                  });
+    const auto offset = [&def](const rm::ModelBone& bone) {
+        return std::array<float,3>{bone.globalOffset[0] * def.meshToElmos,
+                                   bone.globalOffset[1] * def.meshToElmos,
+                                   bone.globalOffset[2] * def.meshToElmos};
     };
     for (rm::unitdef::Weapon& weapon : def.weapons) {
         if (weapon.muzzleBone.empty()) {
             continue;
         }
-        bool resolved = false;
-        for (const rm::ModelBone& bone : model.bones) {
-            if (sameName(bone.name, weapon.muzzleBone)) {
-                weapon.visualMuzzleOffset = std::array<float,3>{bone.globalOffset[0]*def.meshToElmos,
-                    bone.globalOffset[1]*def.meshToElmos, bone.globalOffset[2]*def.meshToElmos};
-                const float heightElmos = bone.globalOffset[1] * def.meshToElmos;
-                if (heightElmos > 0.05f) {
-                    weapon.muzzleHeight = rm::sim::fxFromFloat(heightElmos);
-                }
-                resolved = true;
-            }
-            if (weapon.turretDualManipulators && !weapon.turretDualMuzzleBone.empty()
-                && sameName(bone.name, weapon.turretDualMuzzleBone)) {
-                // The second arm's tip, for the dual-manipulator mount — same
-                // bone lookup, its own slot so the primary's offset survives.
-                weapon.visualMuzzle2Offset =
-                    std::array<float,3>{bone.globalOffset[0]*def.meshToElmos,
-                                        bone.globalOffset[1]*def.meshToElmos,
-                                        bone.globalOffset[2]*def.meshToElmos};
-            }
+        if (weapon.turretDualManipulators) {
+            if (const auto* second = weaponBone(model, weapon.turretDualMuzzleBone))
+                weapon.visualMuzzle2Offset = offset(*second);
         }
-        // Silent otherwise: flashes and trails fall back to the hull centre,
-        // which reads as "shots come from the middle" with no error anywhere.
-        if (!resolved) {
+        if (const auto* muzzle = weaponBone(model, weapon.muzzleBone)) {
+            weapon.visualMuzzleOffset = offset(*muzzle);
+            // Existing sim floor in elmos: keep ground-level markers visual only.
+            constexpr float floorElmos = 0.05f;
+            const float height = (*weapon.visualMuzzleOffset)[1];
+            if (height > floorElmos) weapon.muzzleHeight = rm::sim::fxFromFloat(height);
+        } else {
             rm::log::writef(rm::log::Level::Warn, "animation",
                             "no muzzle bone '%s' on %s (%s) — flashes use hull centre",
                             weapon.muzzleBone.c_str(), def.name.c_str(),
@@ -990,7 +1040,7 @@ void fillUnitLuts(rm::UnitBatch& batch, UnitScene& scene, const rm::vfs::Vfs& co
     // it by. The blueprint's id is the better answer anyway: it is what the rest of
     // the content calls this unit.
     model->name = resolved.def.name;
-
+    resolveWeaponBones(resolved.def, *model);
     resolved.model = std::move(*model);
     // Mesh-relative first — the convention that covers the other 567 units —
     // then the blueprint's own id: a `MeshName` can borrow another unit's file
@@ -2168,6 +2218,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
         }
 
         const bool supCom = model->family == rm::Family::SupremeCommander;
+        if (def && supCom && !fromContent) resolveWeaponBones(*def, *model);
         std::printf("model %s (%s): %zu bones, %zu vertices, %zu triangles, radius %.1f\n",
                     model->name.c_str(), supCom ? "Supreme Commander" : "Recoil",
                     model->bones.size(), model->vertices.size(), model->triangleCount(),
@@ -2300,6 +2351,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
         rm::UnitTypeIndex type = 0;
         if (def) {
             scene.definitions.push_back(*def);
+            if (supCom) resolveMuzzleBones(scene.definitions.back(), scene.models.back());
             type = scene.catalog.add(&scene.definitions.back(), gAppTickRate);
             scene.catalog.setAttachBones(
                 type, resolveAttachBones(scene.models.back(), *def));

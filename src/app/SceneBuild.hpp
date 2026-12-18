@@ -150,6 +150,8 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
     UnitScene& scene, const rm::vfs::Vfs& content,
     const rm::unitdef::UnitDef& def, std::string_view meshPath);
 
+/// Bind launch racks to the fine mesh before constructing either LOD's aim rig.
+void resolveWeaponBones(rm::unitdef::UnitDef& def, const rm::Model& model);
 void resolveMuzzleBones(rm::unitdef::UnitDef& def, const rm::Model& model);
 
 [[nodiscard]] std::optional<rm::unitdef::UnitDef> resolveUnitDef(

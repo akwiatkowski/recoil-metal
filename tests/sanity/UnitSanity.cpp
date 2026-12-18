@@ -8,6 +8,7 @@
 // own damage/rate/range numbers instead of one flat 400 for the whole corpus,
 // and death — not merely damage — as the assertion.
 #include "sanity/UnitSanity.hpp"
+#include "app/SceneBuild.hpp"
 
 #include "core/map/HeightField.hpp"
 #include "core/model/BuilderAim.hpp"
@@ -62,6 +63,7 @@ struct BoneCounts {
     std::size_t racks = 0, muzzles = 0, telescopes = 0;
     std::size_t numeric = 0, caseFolded = 0, missing = 0, unresolved = 0, hierarchy = 0;
     std::size_t incompleteRigs = 0;
+    std::size_t rebound = 0;
 };
 
 struct WeaponBones {
@@ -165,6 +167,13 @@ struct WeaponBones {
         }
     }
 
+    void noteRebound(const lua::Value& row, std::string_view key, std::string_view resolved) const {
+        const auto original = row.stringAt(key);
+        if (!original || *original == resolved) return;
+        ++counts.rebound;
+        location() << "bound " << key << " '" << *original << "' to '" << resolved << "'\n";
+    }
+
     void inspect(const lua::Value& entry, std::map<const ModelBone*, std::size_t>& yawOwners) {
         const Weapon& gun = def.weapons[weapon];
         const auto* racks = entry.find("RackBones");
@@ -181,6 +190,9 @@ struct WeaponBones {
             }
         }
 
+        noteRebound(entry, "TurretBoneYaw", gun.turretYawBone);
+        noteRebound(entry, "TurretBonePitch", gun.turretPitchBone);
+        noteRebound(entry, "TurretBoneMuzzle", gun.muzzleBone);
         const auto* yaw = gun.turreted || entry.find("TurretBoneYaw")
                               ? resolve("TurretBoneYaw", gun.turretYawBone) : nullptr;
         const auto* pitch = gun.turreted || entry.find("TurretBonePitch")
@@ -222,7 +234,11 @@ struct WeaponBones {
             ++rack;
             ++counts.racks;
             muzzle = 0;
-            const auto* base = resolve("RackBone", row.find("RackBone"));
+            REQUIRE(rack <= gun.racks.size());
+            const auto& bound = gun.racks[rack - 1];
+            noteRebound(row, "RackBone", bound.bone.name);
+            const auto* base = row.numberAt("RackBone") ? resolve("RackBone", row.find("RackBone"))
+                                                        : resolve("RackBone", bound.bone.name);
             const ModelBone* tip = nullptr;
             if (const auto* telescope = row.find("TelescopeBone")) {
                 ++counts.telescopes;
@@ -300,6 +316,42 @@ TEST_CASE("bone audit locates detached and unresolved exits beyond the first mou
     CHECK(report.view().contains("Linked RackBones[2] MuzzleBones[3]: unresolved muzzle 'Absent'"));
 }
 
+TEST_CASE("rack binding uses actual exit parents and never guesses a recoil joint",
+          "[sanity][bone-audit]") {
+    const auto source = R"(UnitBlueprint { Physics = { MotionType = 'RULEUMT_None' }, Weapon = {
+        { Label = 'Linked', Turreted = true, RackSlavedToTurret = true,
+          RackBones = {{ RackBone = 'Lost', MuzzleBones = {'Tip', 'tip2'} },
+                       { RackBone = 'Lost', MuzzleBones = {'Tip', 'Port'} }} },
+        { Label = 'Fixed', TurretBonePitch = 'Missing', TurretBoneYaw = 'Missing',
+          TurretBoneMuzzle = 'Old', RackBones = {{ RackBone = 'OldHatch', MuzzleBones = {'Port'} }} },
+        { Label = 'Numeric', RackBones = {{ RackBone = 0, MuzzleBones = {2} }} },
+        { Label = 'Sliding', RackRecoilDistance = -1,
+          RackBones = {{ RackBone = 'Lost', MuzzleBones = {'Tip'} }} }
+    } })";
+    auto def = unitbp::load(source, "Example_unit.bp");
+    REQUIRE(def);
+    Model model;
+    model.bones = {{.name = "Hull"}, {.name = "Barrel", .parent = 0},
+                   {.name = "Tip", .parent = 1}, {.name = "Tip2", .parent = 1},
+                   {.name = "Port", .parent = 0, .globalOffset = {1, 2, 3}}};
+    app::resolveWeaponBones(*def, model);
+    app::resolveMuzzleBones(*def, model);
+    REQUIRE(def->weapons.size() == 4);
+    const auto& linked = def->weapons[0];
+    CHECK(linked.rackSlavedToTurret);
+    REQUIRE(linked.racks.size() == 2);
+    CHECK(linked.racks[0].bone.name == "Barrel");
+    CHECK(linked.racks[1].bone.name == "Lost");
+    const auto& fixed = def->weapons[1];
+    CHECK(fixed.turretPitchBone == "Port");
+    CHECK(fixed.turretYawBone == "Port");
+    REQUIRE(fixed.visualMuzzleOffset);
+    CHECK((*fixed.visualMuzzleOffset)[2] == 3 * def->meshToElmos);
+    CHECK(def->weapons[2].recoilBone == "Hull");
+    CHECK(def->weapons[2].muzzleBone == "Tip");
+    CHECK(def->weapons[3].recoilBone == "Lost");
+}
+
 TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][corpus][bone-audit]") {
     const auto root = unitRoot();
     if (!std::filesystem::is_directory(root)) SKIP("no unit blueprints at " + root.string());
@@ -315,7 +367,7 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
     std::size_t armed = 0, missingMeshes = 0;
     for (const auto& path : paths) {
         CAPTURE(path);
-        const auto def = unitbp::loadFile(path);
+        auto def = unitbp::loadFile(path);
         if (!def) {
             FAIL_CHECK(def.error().message);
             continue;
@@ -333,7 +385,8 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
             FAIL_CHECK(mesh << ": " << model.error().message);
             continue;
         }
-        // Weapon keeps only the first rack. Inspect the remaining authored rows too.
+        // Keep the original table for diagnostics, but check the actual runtime bindings.
+        app::resolveWeaponBones(*def, *model);
         const auto blueprint = lua::parseTableFile(path.string());
         REQUIRE(blueprint);
         auditBones(*def, *blueprint, *model, counts, std::cout);
@@ -347,13 +400,15 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
               << " racks=" << counts.racks << " rack-muzzles=" << counts.muzzles
               << " telescopes=" << counts.telescopes << " numeric=" << counts.numeric
               << " case-folded=" << counts.caseFolded << " missing=" << counts.missing
-              << " unresolved=" << counts.unresolved << " hierarchy=" << counts.hierarchy << '\n';
+              << " rebound=" << counts.rebound << " unresolved=" << counts.unresolved
+              << " hierarchy=" << counts.hierarchy << '\n';
     // A real turret must have a complete aim rig. Unused names on fixed guns,
     // ancillary rack references and off-chain exits are reported separately.
     CHECK(missingMeshes == 0);
     CHECK(counts.turreted + counts.fixed > 0);
     CHECK(counts.incompleteRigs == 0);
     CHECK(counts.missing == 0);
+    CHECK(counts.unresolved == 0);
 }
 
 /// Big enough that a long-range weapon placed at its centre still sees a target

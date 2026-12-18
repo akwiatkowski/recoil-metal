@@ -127,16 +127,6 @@ struct ShieldSpec {
     }
 };
 
-/// One bone reference from `General.BuildBones`: either a model bone name or the numeric index
-/// accepted by retail's `CreateBuilderArmController`. Index zero is common and is therefore not
-/// representable as "missing".
-struct BoneRef {
-    std::string name;
-    int index = -1;
-
-    [[nodiscard]] bool present() const noexcept { return !name.empty() || index >= 0; }
-};
-
 /// The two-axis construction arm authored by `General.BuildBones`.
 ///
 /// Angles and slew rates stay in the blueprint's degrees here. Presentation converts them once
