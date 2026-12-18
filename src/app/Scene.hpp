@@ -278,7 +278,7 @@ struct UnitScene {
         if (batch >= batches.size()) return false;
         const auto& rig = batches[batch];
         const auto& exits = rig.secondaryTurrets.rackMuzzles;
-        return (weapon == rig.turretWeapon && !rig.turretWalk.empty())
+        return (weapon == rig.turretWeapon && (!rig.turretWalk.empty() || rig.turretAim.sharedPitch))
             || (muzzle == 1 && rig.turretAim.independentArm)
             || (weapon < exits.size() && !exits[weapon].empty());
     }

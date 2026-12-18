@@ -71,6 +71,7 @@ struct BuilderAimRig {
     std::array<float, 3> pitch2Pivot{};
     std::array<float, 3> pitch2Axis{{1.0f, 0.0f, 0.0f}};
     bool hasPitch2 = false;
+    bool sharedPitch = false; ///< Two parallel tubes bolted to one elevation bone.
     std::array<float, 3> aimDir2{{0.0f, 0.0f, 1.0f}};
 
     // These joints need their own pivots, not the primary shader's two.

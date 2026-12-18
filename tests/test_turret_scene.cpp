@@ -262,6 +262,27 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     CHECK((*rest)[2] == Approx(106.0f));
 }
 
+TEST_CASE("two tubes on one trunnion elevate once and stay parallel", "[turret][trial-aim]") {
+    auto model = turretModel();
+    model.bones.push_back({.name="Other", .parent=2, .globalOffset={2,1,3}});
+    const auto rig = rm::resolveTurretAim(model, {
+        .yawBone={.name="Turret"}, .pitchBone={.name="Barrel"}, .muzzleBone={.name="Muzzle"},
+        .pitch2Bone={.name="Barrel"}, .muzzle2Bone={.name="Other"}});
+    rm::UnitInstance pose{};
+    pose.scale = 1;
+    pose.turretPitch = -std::numbers::pi_v<float> / 4;
+    pose.turretPitch2 = pose.turretPitch;
+    pose.turretYaw2 = 0.1f;
+    // The second controller may carry a different solution, but a rigid
+    // assembly cannot yaw or pitch one tube relative to its neighbour.
+    for (std::size_t exit : {3U, 4U}) {
+        const auto tip = model.bones[exit].globalOffset;
+        const auto error = pose.barrelAlignmentErrorDegrees(rig, exit, {tip[0],1,0}, tip, {0,1,1});
+        REQUIRE(error);
+        CHECK(*error < 0.001f);
+    }
+}
+
 TEST_CASE("a dwelling beam points from the moving gun to its live endpoint", "[turret][trial-aim]") {
     rm::app::UnitScene scene;
     auto& tank = scene.definitions.emplace_back(turretTank());

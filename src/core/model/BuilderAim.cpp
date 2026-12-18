@@ -194,6 +194,7 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
     rig.boneFlags.resize(model.bones.size());
     const int pitch2 = turretResolve(spec.pitch2Bone);
     const int muzzle2 = turretResolve(spec.muzzle2Bone);
+    rig.sharedPitch = pitch >= 0 && pitch == pitch2;
     const auto parent = [&](int bone) {
         return bone < 0 ? -1 : model.bones[static_cast<std::size_t>(bone)].parent;
     };
@@ -284,7 +285,8 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
         if (pitch >= 0 && descendsFrom(model, bone, pitch)) {
             rig.boneFlags[bone] |= kTurretPitchBone;
         }
-        if (pitch2 >= 0 && !rig.independentArm && descendsFrom(model, bone, pitch2)) {
+        // A shared barrel assembly has two exits, not two stacked rotations.
+        if (pitch2 >= 0 && !rig.independentArm && !rig.sharedPitch && descendsFrom(model, bone, pitch2)) {
             rig.boneFlags[bone] |= kTurretPitch2Bone | kTurretYaw2Bone;
         }
     }

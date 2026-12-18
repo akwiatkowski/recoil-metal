@@ -132,6 +132,14 @@ firingBarrel(const UnitScene& scene, sim::UnitId id, std::size_t wi, std::uint8_
                       : (flags & kTurretPitch2Bone) ? rig.turretAim.pitch2Pivot
                                                     : rig.turretAim.pitchPivot;
     auto tip = bones[bone].globalOffset;
+    if (rig.turretAim.sharedPitch && (flags & kTurretPitchBone)) {
+        // The hinge spans both tubes. The bore starts at the projection of
+        // this exit onto the hinge, not at the other tube's pivot (XSL0104).
+        const auto& axis = rig.turretAim.pitchAxis;
+        float lateral = 0;
+        for (std::size_t i = 0; i < base.size(); ++i) lateral += (tip[i] - base[i]) * axis[i];
+        for (std::size_t i = 0; i < base.size(); ++i) base[i] += lateral * axis[i];
+    }
     if (tip == base) return std::unexpected("point-muzzle");
     // A separate aim marker may sit within export precision of its pivot.
     // Use its authored +Z frame as resolveTurretAim does, not the direction
@@ -298,7 +306,8 @@ void UnitScene::publishLaunchPoses() {
         // physical exit can differ when a rack has a separate aim marker.
         if (gun.arc == unitdef::BallisticArc::None && !catalog.def(type)->airWinged
             && shot.visualBarrel != std::array<sim::Fx, 3>{}
-            && (!separateExit(type, wi, shot.visualMuzzleIndex) || gun.turretDualManipulators)) {
+            && (!separateExit(type, wi, muzzle)
+                || (gun.turretDualManipulators && !barrel->rig.turretAim.sharedPitch))) {
             launchPoses.erase(shot.unit.index);
             continue;
         }
