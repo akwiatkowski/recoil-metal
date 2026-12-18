@@ -883,7 +883,9 @@ void Window::setUiEffects(ui::EffectsLevel level) {
 }
 
 void Window::show(bool inputAcceptance) {
-    [impl_->window makeKeyAndOrderFront:nil];
+    // Do not request keyboard focus only to relinquish it at the first
+    // acceptance tick. orderFrontRegardless displays a non-key window.
+    if (!inputAcceptance) [impl_->window makeKeyAndOrderFront:nil];
     if (inputAcceptance) {
         // WindowServer input must not interleave with the scripted sequence. Explicit
         // NSEvents still pass through sendEvent and the ordinary responder handlers.

@@ -8,7 +8,8 @@ The scenario starts with the app inactive. Only the helper's synchronous injecte
 pair opts into `acceptsFirstMouse`; normal physical clicks retain AppKit's default
 activation behavior. This prevents another app taking focus from silently
 discarding left clicks while right clicks continue to arrive. Acceptance mode
-does not request foreground activation at startup. Its window stays above ordinary
+uses an accessory application and shows the window without requesting key
+status. Its window stays above ordinary
 windows during the run so macOS does not suspend the display callbacks that drive
 the scenario when another application covers it. Normal gameplay windows do not
 use this acceptance-only window level.
@@ -30,7 +31,8 @@ elmos away, and waits until it has visibly moved 12 elmos. This is the exact
 player-ready flow the 2026-08-24 rejection named.
 
 For every product of that factory, the driver clicks its build cell, waits for
-production to finish, selects it in the world, clicks Move, observes movement,
+production to finish, selects it in the world, clicks Move away from the factory
+rather than through its occupied pad, observes movement,
 uses Shift-right to append a waypoint, clicks an unimplemented rack slot to check
 input swallowing, then clicks Stop and checks that movement and queued orders
 stop. It then clicks Guard, right-clicks its own factory as the target, verifies

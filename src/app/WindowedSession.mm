@@ -114,7 +114,9 @@ int runWindowed(const Session& session) {
         NSApplication* app = [NSApplication sharedApplication];
         // Regular = real Dock icon and keyboard focus; without this a
         // terminal-launched app is a background agent that can't take focus.
-        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        const bool inputAcceptance = !session.window.inputAcceptancePath.empty();
+        [app setActivationPolicy:inputAcceptance ? NSApplicationActivationPolicyAccessory
+                                                 : NSApplicationActivationPolicyRegular];
         [app setDelegate:[[RMAppDelegate alloc] init]];
         [app finishLaunching];
 
@@ -122,7 +124,6 @@ int runWindowed(const Session& session) {
                           static_cast<int>(session.window.height),
                           "recoil-metal — m8: movable units", session.window.fullscreen};
         window.setWeaponMaterials(units.weaponVisuals.materials);
-        const bool inputAcceptance = !session.window.inputAcceptancePath.empty();
         if (inputAcceptance) {
             window.setSimulatedBacking(session.window.simulatedBacking);
         }
@@ -3336,6 +3337,7 @@ int runWindowed(const Session& session) {
         std::vector<rm::sim::UnitId> beforeWorkflow;
         std::size_t expansionLogStart = 0;
         rm::sim::Transform moveStarted{};
+        rm::sim::Fx moveDx{}, moveDz{};
         std::vector<rm::sim::UnitId> beforeProduct;
         std::vector<rm::sim::UnitId> beforeGenerator;
         std::size_t pageClicks = 0;
@@ -3736,7 +3738,18 @@ int runWindowed(const Session& session) {
                     const auto before = units.commandInput.size();
                     inputCommandClick(1);
                     inputCheck(armedCommand == rm::sim::CommandKind::Move, "Move widget did not arm");
-                    inputWorldClick(moveStarted.x + rm::sim::Fx::fromInt(80), moveStarted.z,
+                    // Roll-off can leave the product on any side of the pad.
+                    // Move away from the factory rather than through it and
+                    // the engineer's generator on the east side.
+                    const auto& pad = units.store.transforms()[inputFactory.index];
+                    const float dx = rm::sim::fxToFloat(moveStarted.x - pad.x);
+                    const float dz = rm::sim::fxToFloat(moveStarted.z - pad.z);
+                    const float radius = std::hypot(dx, dz);
+                    inputCheck(radius > 0, "product has not cleared factory centre");
+                    // Preserve the original 80-elmo move and perpendicular 48-elmo queue probe.
+                    moveDx = rm::sim::fxFromFloat(80 * dx / radius);
+                    moveDz = rm::sim::fxFromFloat(80 * dz / radius);
+                    inputWorldClick(moveStarted.x + moveDx, moveStarted.z + moveDz,
                                     rm::MouseButton::Right);
                     inputCheck(units.commandInput.size() == before + 1,
                         "native right click did not dispatch exactly one Move");
@@ -3747,8 +3760,9 @@ int runWindowed(const Session& session) {
                     if (rm::sim::fxHypot(at.x - moveStarted.x, at.z - moveStarted.z)
                         < rm::sim::Fx::fromInt(12)) return;
                     const auto before = units.commandInput.size();
-                    inputWorldClick(moveStarted.x + rm::sim::Fx::fromInt(80),
-                                    moveStarted.z + rm::sim::Fx::fromInt(48), rm::MouseButton::Right, true);
+                    const auto across = rm::sim::Fx::fromRatio(48, 80);
+                    inputWorldClick(moveStarted.x + moveDx - moveDz * across,
+                                    moveStarted.z + moveDz + moveDx * across, rm::MouseButton::Right, true);
                     inputCheck(units.commandInput.size() == before + 1,
                                "Shift-right did not append exactly one queued order on release");
                     expectInputCommand(rm::sim::CommandKind::Move, inputProduct, true);

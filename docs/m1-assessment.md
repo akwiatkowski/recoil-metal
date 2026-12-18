@@ -48,10 +48,10 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
 - W5: `test-scout-ui` passed Shift-drag, zoom, minimap jump and both
   right-click landings (05). The enemy became visible, disappeared on
   retreat and moved unseen without a contact, world mesh or minimap pip (14).
-- Separate N reruns were not green. One timed out waiting for the UEL0201
-  to move 12 elmos (stage 4); another could not deactivate the window
-  (stage 0). Do not carry the initial N pass into certification. Run N on
-  a desktop with a second app available; retain the movement trace on failure.
+- N initially timed out at stage 4 (UEL0201 ordered back across the pad)
+  and stage 0 (AppKit focus). With a non-key acceptance window and outward
+  product movement, three consecutive standard 1× UEF runs passed all six
+  products, including the inactive-window and Attack cancellation gates.
 
 ## Harness failures, separate from gameplay
 
