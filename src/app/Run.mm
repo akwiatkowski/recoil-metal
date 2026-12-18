@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -815,6 +816,26 @@ int runOffscreenBenchmark(const Session& session) {
             const rm::bench::FrameRecorder recorder =
                 renderer.runOffscreenBenchmark(pixelsWide, pixelsHigh, bench.frames,
                                                bench.warmup);
+            // The offscreen encoder reuses a single upload. Measure the live
+            // snapshot-to-instance work separately; don't include it in GPU time.
+            if (hasFlag(argc, argv, "--bench-gather") && bench.frames > bench.warmup) {
+                const auto eye = renderer.camera().eye();
+                const std::array<float, 3> position{eye.x, eye.y, eye.z};
+                const auto sample = [&](std::size_t count) {
+                    for (std::size_t frame = 0; frame < count; ++frame) {
+                        // Mid-tick includes the interpolation and pose paths.
+                        units.gatherForDrawing(0.5f, &position);
+                    }
+                };
+                sample(bench.warmup);
+                const auto count = bench.frames - bench.warmup;
+                const auto start = std::chrono::steady_clock::now();
+                sample(count);
+                const std::chrono::duration<double, std::micro> elapsed =
+                    std::chrono::steady_clock::now() - start;
+                std::printf("battle gather: %zu units, %zu samples, mean %.3f us/frame\n",
+                            units.drawUnits.size(), count, elapsed.count() / static_cast<double>(count));
+            }
 
             std::printf("%s\n", recorder.summaryLine("recoil-metal offscreen").c_str());
             writeCsv(bench.csvPath, recorder);

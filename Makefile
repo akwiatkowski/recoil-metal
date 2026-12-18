@@ -104,7 +104,7 @@ BAR_FLAGS = $(if $(BAR_GAME),--game "$(BAR_GAME)",) --map "$(BAR_RUNTIME_MAP)" -
 .PHONY: help build configure test test-sanity verify golden play play-from watch run run-fa \
         view-bar skirmish battle match shot-fa shot-bar bench bench-fa bench-gl clean check-fa \
         check-bar check-ai ai ai-play ai-report ai-sanity ai-matrix ai-matrix-report shot-ui \
-        shot-engineer test-battle-captures demo all-units unit-icons
+        shot-engineer test-battle-captures bench-battle demo all-units unit-icons
 
 help:
 	@echo 'recoil-metal — make targets'
@@ -147,6 +147,7 @@ help:
 	@echo '  test-battle-captures  check mirrored SCMP_009 fights and write a contact sheet'
 	@echo
 	@echo '  bench-fa        offscreen benchmark on the Supreme Commander map'
+	@echo '  bench-battle    measure shielded combat, GPU frame time and CPU unit gathering'
 	@echo '  bench           offscreen benchmark on the Recoil map'
 	@echo '  bench-gl        the Recoil OpenGL baseline, for comparison'
 	@echo
@@ -632,6 +633,14 @@ FRAMES ?= 2060
 
 bench: build check-bar
 	$(BIN) "$(BAR_MAP)" --bench-offscreen $(FRAMES) docs/bench.csv
+
+# SCMP_009 trial centre, shielded heavy vehicles (16 per side requested).
+# 96 frames leaves 36 measured frames after the renderer's 60-frame warmup.
+bench-battle: check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --observer --mute \
+	  --trial UEL0401 --trial-count 16 --trial-foes 16 --trial-gap 150 \
+	  --play 0.6 --look 4120 4080 460 --bench-offscreen 96 "$(BUILD)/battle.csv" \
+	  --bench-size 960 540 --bench-gather
 
 bench-fa: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --bench-offscreen $(FRAMES) docs/bench-fa.csv
