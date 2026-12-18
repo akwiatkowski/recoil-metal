@@ -607,6 +607,10 @@ battle-sequences: check-fa
 	mise exec -- python3 tools/capture_sequence.py "$(BIN)" "$(FA_MAP)" \
 	    "$(FA_ROOT)/gamedata" "$(BUILD)/battle-sequences" $(SEQUENCE_OPTIONS)
 
+.PHONY: check-motion
+check-motion: battle-sequences
+	mise exec -- python3 tools/check_motion.py "$(BUILD)/battle-sequences"
+
 test-battle-captures: check-fa
 	mise exec -- python3 tools/capture_battles.py "$(BIN)" "$(FA_MAP)" \
 	  "$(FA_ROOT)/gamedata" "$(BUILD)/battle-captures"

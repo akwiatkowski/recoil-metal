@@ -4,6 +4,7 @@
 
 #include "app/FafAi.hpp"
 #include "app/FafOpponent.hpp"
+#include "app/MotionTrace.hpp"
 #include "app/Interface.hpp"  // shotClassOf — a WeaponFired's fallback-flash class
 
 #include "core/sim/BuildOrder.hpp"
@@ -2495,6 +2496,9 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
 }
 
 void UnitScene::poseCombatParticles(std::span<rm::Particle> frame) const {
+    static const bool traceMotion = std::getenv("RM_MOTION_TRACE") != nullptr;
+    std::optional<MotionTrace> trace;
+    if (traceMotion) trace.emplace(*this, frame);
     using Kind = rm::CombatAttachment::Kind;
     for (const auto& binding : combatEffectState.attachments) {
         auto from = binding.from;
@@ -2545,6 +2549,7 @@ void UnitScene::poseCombatParticles(std::span<rm::Particle> frame) const {
             }
         }
     }
+    if (trace) trace->write(*this, frame);
 }
 
 void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passability,
