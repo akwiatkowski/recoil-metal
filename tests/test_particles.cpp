@@ -3,12 +3,20 @@
 // rate does not depend on the frame rate, that expired particles go, that a
 // stationary unit makes none, and that the cap holds.
 #include "core/scene/Particles.hpp"
+#include "core/scene/WeaponVisuals.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
+
+#include <unistd.h>
 
 using Catch::Approx;
 
@@ -164,6 +172,49 @@ TEST_CASE("dust is born premultiplied, so one blend state serves it and a spark"
     CHECK(particle.colour[3] > 0.0f);
 }
 
+TEST_CASE("animated particles keep their frame count separate from the chosen strip",
+          "[particles][weapon-visuals]") {
+    const auto root = std::filesystem::temp_directory_path()
+                    / ("rm_particle_atlas-" + std::to_string(getpid()));
+    std::filesystem::create_directories(root);
+    // 8x4 DXT1: two blocks, enough for four columns and two rows of 2x2 sprites.
+    std::array<char, rm::dds::kDataOffset + 16> dds{};
+    std::copy_n("DDS ", 4, dds.begin());
+    dds[4] = 124;
+    dds[12] = 4;
+    dds[16] = 8;
+    dds[76] = 32;
+    dds[80] = 4;
+    std::copy_n("DXT1", 4, dds.begin() + 84);
+    std::ofstream(root / "atlas.dds", std::ios::binary)
+        .write(dds.data(), static_cast<std::streamsize>(dds.size()));
+    std::ofstream(root / "animated.bp") << R"(
+        EmitterBlueprint {
+            Texture = [[/atlas.dds]], TextureFramecount = 4, TextureStripcount = 2,
+            FrameRateCurve = { Keys = { { x = 0, y = 8 }, { x = 1, y = 16 } } },
+            TextureSelectionCurve = { Keys = { { x = 0, y = 0.75 } } },
+        })";
+    std::ofstream(root / "single.bp") << R"(
+        EmitterBlueprint { Texture = [[/atlas.dds]], TextureFramecount = 0, TextureStripcount = 99 })";
+    rm::vfs::Vfs content;
+    content.mountDirectory(root);
+    rm::WeaponVisuals visuals;
+    const std::array<std::string, 2> paths{"/animated.bp", "/single.bp"};
+    rm::loadWeaponMaterials(visuals, content, "atlas", paths);
+    std::filesystem::remove_all(root);
+
+    REQUIRE(visuals.materials.size() == 2);
+    const auto& animated = visuals.materials.front();
+    CHECK(animated.frames == 4);
+    CHECK(animated.strips == 2);
+    std::uint32_t seed = 42;
+    const auto particle = rm::makeWeaponParticle(animated, 0, 0.5f, {}, seed);
+    CHECK(particle.animation[0] == Approx(12.0f));
+    CHECK(particle.animation[1] == Approx(0.75f));
+    CHECK(visuals.materials.back().frames == 1);
+    CHECK(visuals.materials.back().strips == 4); // no sub-texel strips
+}
+
 TEST_CASE("particles age and then go") {
     std::vector<rm::Particle> particles{
         rm::Particle{.origin = {0.0f, 0.0f, 0.0f}, .age = 0.0f, .velocity = {}, .lifetime = 1.0f,
@@ -313,6 +364,23 @@ TEST_CASE("the brightest additive flashes become lights, dust never does", "[bla
     // Reach follows size; colour follows the flash.
     CHECK(lights[0].radius > lights[2].radius);
     CHECK(lights[0].colour[0] == Approx(1.0f));
+}
+
+TEST_CASE("a fading flash yields its light to a brighter growing spark", "[blast]") {
+    std::array particles{
+        flashAt({1, 0, 0}, 100, 1, 0.99f),
+        flashAt({2, 0, 0}, 10, 1),
+        flashAt({3, 0, 0}, 9, 1),
+        flashAt({4, 0, 0}, 0, 1, 0.5f),
+    };
+    particles.back().growth = 60.0f;
+    const auto lights = rm::selectBlastLights(particles);
+    // At half-life the spark spans 30 elmos and shines at half strength.
+    CHECK(lights[0].position[0] == Approx(5.0f));
+    CHECK(lights[0].radius == Approx(120.0f));
+    CHECK(lights[0].intensity == Approx(0.5f));
+    CHECK(lights[1].position[0] == Approx(2.0f));
+    CHECK(lights[2].position[0] == Approx(3.0f));
 }
 
 TEST_CASE("lights ride their flash and fade as it dies", "[blast]") {

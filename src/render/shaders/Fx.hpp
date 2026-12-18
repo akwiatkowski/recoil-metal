@@ -50,9 +50,9 @@ struct ParticleOut {
     uint flags [[flat]];
     float2 trailRange;
     float along;
-    float age;
-    float length;
-    float4 animation;
+    float age [[flat]];
+    float length [[flat]];
+    float4 animation [[flat]];
 };
 // How hard dust is pulled back down, in elmos per second squared.
 //
@@ -88,12 +88,11 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
     const float fadeIn = saturate(t / (0.15 * life));
     const float alpha = fadeIn * remaining * remaining;
 
-    // A camera-facing quad, from the vertex id alone — no index buffer and no
-    // per-particle geometry. The two screen axes come out of the view-projection's
-    // own columns, which is what keeps the quad facing the camera at any angle
-    // without the CPU sending a basis.
-    const float2 corner = float2((vid == 1 || vid == 2) ? 1.0 : -1.0,
-                                 (vid >= 2) ? 1.0 : -1.0);
+    // Triangle strip: left/right on each row. Walking the perimeter would
+    // draw one wedge of a puff twice and leave the opposite wedge empty.
+    const float side = (vid == 1 || vid == 3) ? 1.0 : -1.0;
+    const float along = (vid >= 2) ? 1.0 : 0.0;
+    const float2 corner = float2(side, along * 2.0 - 1.0);
 
     // The rows of the view matrix are the camera's axes in world space; taking
     // them from the view-projection means reading its columns, since MSL's float4x4
@@ -104,8 +103,6 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
                                        u.viewProjection[2][1]));
 
     float3 corner3 = world + (right * corner.x + up * corner.y) * size * 0.5;
-    float along = (vid >= 2) ? 1.0 : 0.0;
-    float side = (vid == 1 || vid == 3) ? 1.0 : -1.0;
     if (textured) {
         // Retail `particle.fx` drag branch (docs/shader-metal-port.md §3.2):
         // `e^-kt` with the file's literal 2.71828183 base. Dragged motion
@@ -124,7 +121,6 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
             corner3 = world + axis * (p.length * along) + across * (side * p.size * 0.5);
         } else {
             const float angle = p.rotation + p.rotationRate * t;
-            const float2 corner = float2(side, along * 2.0 - 1.0);
             const float2 rotated = float2(corner.x*cos(angle)-corner.y*sin(angle),
                                          corner.x*sin(angle)+corner.y*cos(angle));
             const float3 spriteRight = (p.flags & 1u) ? float3(1,0,0) : right;
@@ -145,7 +141,7 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
     out.age = p.age;
     out.length = p.length;
     out.animation = float4(float3(p.animation), t / life);
-    out.offset = textured ? float2(side, along * 2.0 - 1.0) : corner;
+    out.offset = corner;
 
     // A particle past its life is collapsed rather than branched around: a vertex
     // shader cannot decline to emit, and the CPU has already dropped the expired
@@ -173,15 +169,23 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],
         const float along = ribbon ? mix(in.trailRange.x, in.trailRange.y, in.along) : in.along;
         const float repeats = ribbon ? material.sampling.z
             : beam && material.sampling.z > 0 ? in.length * 0.125 * material.sampling.z : 1.0;
-        float2 uv = float2(across, along * repeats + in.age * material.sampling.w);
+        float4 texel;
         if (in.length == 0) {
-            const float frames = max(1.0, material.format.y);
-            const float strips = max(1.0, material.format.z);
-            const float frame = fmod(floor(in.age * max(0.0, in.animation.x)), frames);
-            const float strip = clamp(floor(in.animation.y * strips), 0.0, strips-1.0);
-            uv = (float2(across, in.along) + float2(frame, strip)) / float2(frames, strips);
+            float2 uv = float2(across, in.along);
+            const float2 grid = material.format.yz;
+            if (grid.x > 1.0 || grid.y > 1.0) {
+                const float frame = fmod(floor(in.age * max(0.0, in.animation.x)), grid.x);
+                const float strip = clamp(floor(in.animation.y * grid.y), 0.0, grid.y - 1.0);
+                // Clamp the filter footprint to the active cell. Clamping only
+                // at the texture boundary still blends neighbouring frames.
+                const float2 inset = 0.5 * grid / float2(texture.get_width(), texture.get_height());
+                uv = (float2(frame, strip) + clamp(uv, inset, 1.0 - inset)) / grid;
+            }
+            texel = texture.sample(linearSampler, uv);
+        } else {
+            const float2 uv = float2(across, along * repeats + in.age * material.sampling.w);
+            texel = texture.sample(wrappedSampler, uv);
         }
-        const float4 texel = texture.sample(wrappedSampler, uv);
         float4 colour = texel;
         if (material.sampling.x > 0.5) {
             // TrailBlueprint: the ramp's left edge is the head of the trail, its right edge

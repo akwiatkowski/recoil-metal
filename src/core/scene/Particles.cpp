@@ -62,22 +62,25 @@ void advanceParticles(std::vector<Particle>& particles, float seconds) {
 
 std::array<BlastLight, kBlastLightCount>
 selectBlastLights(std::span<const Particle> particles) noexcept {
-    // Score is size × brightness: a vast dim flash lights more ground than a tiny
-    // brilliant one, and a sparkler lights nothing either way. Blended particles
-    // (alpha > 0) never qualify no matter their size — smoke obscures light.
+    // Rank by current reach and intensity, not birth size: a dying flash
+    // shouldn't keep a new explosion out of the three light slots.
     struct Candidate {
         float score = 0.0f;
+        float size = 0.0f;
+        float intensity = 0.0f;
         std::size_t index = 0;
     };
     std::array<Candidate, kBlastLightCount> best{};
     for (std::size_t i = 0; i < particles.size(); ++i) {
         const Particle& particle = particles[i];
-        if (particle.colour[3] != 0.0f || particle.lifetime <= 0.0f) {
+        if (particle.colour[3] != 0.0f || particle.age >= particle.lifetime) {
             continue;
         }
+        const float size = particle.size + particle.growth * particle.age;
         const float brightness =
             std::max({particle.colour[0], particle.colour[1], particle.colour[2]});
-        const float score = particle.size * brightness;
+        const float intensity = brightness * (1.0f - particle.age / particle.lifetime);
+        const float score = size * intensity;
         // Insertion into a sorted top three, shifting down: replacing in place
         // would drop whatever sat below the insertion point.
         for (std::size_t s = 0; s < kBlastLightCount; ++s) {
@@ -85,7 +88,7 @@ selectBlastLights(std::span<const Particle> particles) noexcept {
                 for (std::size_t t = kBlastLightCount - 1; t > s; --t) {
                     best[t] = best[t - 1];
                 }
-                best[s] = Candidate{.score = score, .index = i};
+                best[s] = Candidate{score, size, intensity, i};
                 break;
             }
         }
@@ -96,18 +99,13 @@ selectBlastLights(std::span<const Particle> particles) noexcept {
             continue;
         }
         const Particle& particle = particles[best[s].index];
-        const float fade = particle.lifetime > particle.age
-            ? 1.0f - particle.age / particle.lifetime
-            : 0.0f;
         lights[s] = BlastLight{
             .position = {particle.origin[0] + particle.velocity[0] * particle.age,
                          particle.origin[1] + particle.velocity[1] * particle.age,
                          particle.origin[2] + particle.velocity[2] * particle.age},
-            .radius = particle.size * 4.0f,
+            .radius = best[s].size * 4.0f,
             .colour = {particle.colour[0], particle.colour[1], particle.colour[2]},
-            .intensity = std::max({particle.colour[0], particle.colour[1],
-                                   particle.colour[2]})
-                * fade,
+            .intensity = best[s].intensity,
         };
     }
     return lights;
