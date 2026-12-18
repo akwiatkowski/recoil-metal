@@ -854,6 +854,16 @@ struct UnitScene {
     /// did for a type past the end of `drawScratch`; the difference is that now that state is
     /// representable on purpose rather than by running off the end of an array.
     static constexpr std::size_t kNoBatch = static_cast<std::size_t>(-1);
+
+    // Kept between frames like drawScratch. Every lane invalidates its slot
+    // before fog/LOD checks; stale coordinates cannot resurrect a hidden unit.
+    struct StagedDraw {
+        rm::UnitInstance instance{};
+        std::array<float, 3> shieldCentre{};
+        float shieldRadius = 0;
+        std::size_t batch = kNoBatch;
+    };
+    std::vector<StagedDraw> stagedDraws;
     std::vector<std::size_t> batchForType;
 
     /// Records that `type` draws with `batch`, growing the map as types are registered.
@@ -1272,16 +1282,12 @@ struct UnitScene {
         // that writes shared state in draw order: `drawIndexOf` (the picking
         // answer), the ordered batch appends, `shieldScratch`, and
         // `builderShownAim`, the one map the per-unit path actually mutates.
-        struct StagedDraw {
-            rm::UnitInstance instance{};
-            std::array<float, 3> shieldCentre{};
-            float shieldRadius = 0.0f;
-            std::size_t batch = kNoBatch;
-        };
-        std::vector<StagedDraw> staged(drawUnits.size());
-        rm::parallelFor(drawUnits.size(), [&](std::size_t first,
-                                              std::size_t last) {
+        stagedDraws.resize(drawUnits.size());
+        const auto stage = [&](std::size_t first, std::size_t last) {
             for (std::size_t i = first; i < last; ++i) {
+                auto& draw = stagedDraws[i];
+                draw.batch = kNoBatch;
+                draw.shieldRadius = 0;
                 const rm::DrawUnit& unit = drawUnits[i];
                 if (!visibleToViewer(unit.id)) {
                     continue;  // ADR-037 fog: nothing staged, nothing merged
@@ -1290,7 +1296,7 @@ struct UnitScene {
                 if (fineBatch >= drawScratch.size()) {
                     continue;  // a type with no batch: nothing to draw it with
                 }
-                StagedDraw draw{.batch = fineBatch};
+                draw.batch = fineBatch;
                 if (chooseLod) {
                     const auto lod = lodOfType.find(unit.type);
                     if (lod != lodOfType.end() && lod->second.batch < drawScratch.size()) {
@@ -1321,15 +1327,19 @@ struct UnitScene {
                         rm::sim::fxToFloat(shield.verticalOffsetElmos);
                     draw.shieldRadius = rm::sim::fxToFloat(shield.radiusElmos);
                 }
-                staged[i] = draw;
             }
-        });
+        };
+        // --bench-gather, 256 tracked units: 16 us inline vs 32 us on
+        // eight lanes. At 1,024 the pool wins. Split at the geometric midpoint.
+        constexpr std::size_t parallelThreshold = 512;
+        if (drawUnits.size() < parallelThreshold) stage(0, drawUnits.size());
+        else rm::parallelFor(drawUnits.size(), stage);
 
         // MERGE, serial and in draw order — `shieldScratch` order, per-batch
         // instance order and the instance index `drawIndexOf` records all come
         // from this walk, exactly as the single loop produced them.
         for (std::size_t i = 0; i < drawUnits.size(); ++i) {
-            const StagedDraw& draw = staged[i];
+            auto& draw = stagedDraws[i];
             if (draw.batch == kNoBatch || draw.batch >= drawScratch.size()) {
                 continue;
             }
@@ -1378,7 +1388,7 @@ struct UnitScene {
             }
             // A simplified mesh may lack a joint. Keep driving the primary
             // rig so returning to it never restarts the arm, slide or clip.
-            rm::UnitInstance instance = draw.instance;
+            auto& instance = draw.instance;
             applyBuilderArm(instance, unit, fineBatch, dtSeconds);
             applyRecoil(instance, unit, fineBatch);
             const auto& pose = batches[fineBatch];

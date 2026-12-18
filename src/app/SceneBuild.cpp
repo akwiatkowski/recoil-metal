@@ -471,6 +471,7 @@ static rm::BoneTransform poseJoint(const rm::SecondaryTurrets::Joint& joint,
     if (joint.axis & rm::kTurretYaw2Bone) angle += angles.yaw2;
     if (joint.axis & rm::kTurretPitchBone) angle += angles.pitch;
     if (joint.axis & rm::kTurretPitch2Bone) angle += angles.pitch2;
+    if (angle == 0.0f) return parent;
     return rm::rotateJoint(parent, joint.pivot, joint.direction, angle);
 }
 
