@@ -518,6 +518,12 @@ struct UnitScene {
 
     /// Active ordinary bubbles, rebuilt beside the interpolated unit instances each frame.
     std::vector<rm::ShieldInstance> shieldScratch;
+    struct ShieldReaction {
+        sim::UnitId owner;
+        std::array<ShieldWave, 2> waves{kQuietWave, kQuietWave};
+    };
+    std::unordered_map<UnitIndex, ShieldReaction> shieldReactions;
+    void advanceShieldEffects();
 
     /// Whether to interpolate at all. `--no-interpolate` turns it off, which is what a golden
     /// screenshot wants: a capture of tick N should be tick N rather than a blend that depends
@@ -1283,6 +1289,13 @@ struct UnitScene {
                 const float strength = rm::sim::magToFloat(shield.current)
                                      / rm::sim::magToFloat(shield.maximum);
                 shieldScratch.push_back({draw.shieldCentre, draw.shieldRadius, strength});
+                if (const auto it = shieldReactions.find(unit.id.index);
+                    it != shieldReactions.end() && it->second.owner == unit.id) {
+                    auto& shell = shieldScratch.back();
+                    shell.waves = it->second.waves;
+                    for (auto& wave : shell.waves)
+                        wave[3] += alpha * gAppTickRate.secondsPerTick() / kRippleSeconds;
+                }
             }
             // Still keyed by SLOT, because that is what selection and picking name a
             // unit by, and a snapshot entry carries the id it came from.

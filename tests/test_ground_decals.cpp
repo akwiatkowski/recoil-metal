@@ -85,6 +85,41 @@ TEST_CASE("shield instances follow interpolated centres and disappear when switc
     CHECK(scene.shieldScratch.empty());
 }
 
+TEST_CASE("two shield hits spread from different entry points and expire", "[shield-draw]") {
+    rm::app::UnitScene scene;
+    auto& def = scene.definitions.emplace_back();
+    def.shield.maximum = rm::sim::Mag::fromInt(100);
+    def.shield.radiusElmos = rm::sim::Fx::fromInt(10);
+    const auto type = scene.catalog.add(&def);
+    scene.batches.emplace_back();
+    scene.setBatchForType(type, 0);
+    using rm::sim::Fx;
+    const auto shield = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(
+        def.shield.maximum, def.shield.maximum)});
+    const auto shooter = scene.store.spawn({.type=type, .transform={.x=Fx::fromInt(20), .z=Fx::fromInt(6)}});
+    scene.publish(1);
+    scene.events.emit({.kind=rm::sim::EventKind::ShieldDamaged, .unit=shield,
+                       .instigator=shooter, .at={{Fx{}, Fx{}, Fx::fromInt(6)}}});
+    scene.advanceShieldEffects();
+    scene.events.beginFrame(2);
+    scene.events.emit({.kind=rm::sim::EventKind::ShieldDamaged, .unit=shield,
+                       .at={{Fx::fromInt(-10), Fx{}, Fx{}}}});
+    scene.advanceShieldEffects();
+    scene.gatherForDrawing(0.5f);
+    REQUIRE(scene.shieldScratch.size() == 1);
+    const auto waves = scene.shieldScratch.front().waves;
+    CHECK(waves[0][0] == Approx(-1));
+    CHECK(waves[1][0] == Approx(0.8f)); // (8, 0, 6) on a radius-ten sphere
+    CHECK(waves[1][2] == Approx(0.6f));
+    CHECK(waves[1][3] > waves[0][3]);
+    scene.events.beginFrame(3);
+    for (unsigned i = 0; i < rm::app::gAppTickRate.ticksPerSecond(); ++i)
+        scene.advanceShieldEffects();
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().waves[0] == rm::kQuietWave);
+}
+
 TEST_CASE("a ring is two triangles per segment and nothing else") {
     std::vector<DecalVertex> out;
     rm::appendSelectionRing(out, flatAt(16, 0), {{64.0f, 0.0f, 64.0f}}, 10.0f, kWhite);

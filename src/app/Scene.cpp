@@ -17,6 +17,53 @@ namespace rm::app {
 rm::sim::TickRate gAppTickRate{rm::sim::kDefaultTicksPerSecond};
 bool gInterpolate = true;
 
+void UnitScene::advanceShieldEffects() {
+    const float step = gAppTickRate.secondsPerTick() / kRippleSeconds;
+    for (auto it = shieldReactions.begin(); it != shieldReactions.end();) {
+        auto& reaction = it->second;
+        for (auto& wave : reaction.waves) wave[3] += step;
+        if (!store.alive(reaction.owner) || reaction.waves.front()[3] >= 1)
+            it = shieldReactions.erase(it);
+        else
+            ++it;
+    }
+    for (const auto& event : events.all()) {
+        if (event.kind != sim::EventKind::ShieldDamaged || !store.alive(event.unit)
+            || !visibleToViewer(event.unit)) continue;
+        const auto& spec = catalog.shield(store.typeAt(event.unit.index));
+        if (spec.shape != unitdef::ShieldShape::Sphere) continue;
+        const auto& at = store.transforms()[event.unit.index];
+        // Area damage can land inside a bubble. Trace back along the strike
+        // line to its entry point (PBRT v4 §6.2.2, sphere intersection).
+        const auto centreY = at.y + spec.verticalOffsetElmos;
+        float x = sim::fxToFloat(event.at[0] - at.x);
+        float y = sim::fxToFloat(event.at[1] - centreY);
+        float z = sim::fxToFloat(event.at[2] - at.z);
+        const float radius = sim::fxToFloat(spec.radiusElmos);
+        const float inside = radius * radius - (x*x + y*y + z*z);
+        if (inside > 0 && store.alive(event.instigator)) {
+            const auto& source = store.transforms()[event.instigator.index];
+            const float dx = sim::fxToFloat(source.x - event.at[0]);
+            const float dy = sim::fxToFloat(source.y - event.at[1]);
+            const float dz = sim::fxToFloat(source.z - event.at[2]);
+            const float length2 = dx*dx + dy*dy + dz*dz;
+            if (length2 > 0) {
+                const float along = x*dx + y*dy + z*dz;
+                const float t = (std::sqrt(along*along + length2*inside) - along) / length2;
+                x += t*dx;
+                y += t*dy;
+                z += t*dz;
+            }
+        }
+        const float distance = std::hypot(x, y, z);
+        if (distance == 0) continue;
+        auto& reaction = shieldReactions[event.unit.index];
+        reaction.owner = event.unit;
+        reaction.waves[1] = reaction.waves[0];
+        reaction.waves[0] = {x / distance, y / distance, z / distance, 0};
+    }
+}
+
 // Only the primary mount supplies a bore on the event. For the other guns
 // follow the firing exit's physical joint chain, not its target or aim marker.
 static std::expected<std::array<float, 3>, const char*>

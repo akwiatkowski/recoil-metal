@@ -2420,6 +2420,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     scene.advanceSecondaryTurrets(static_cast<rm::TickIndex>(tickIndex));
     if (scene.trialAlignmentDebug) scene.logTrialAlignment();
     advanceCharges(scene, runner.tick);
+    scene.advanceShieldEffects();
 
     // Five seconds of simulation time: useful attribution without a per-frame log flood.
     if (tracing && tickIndex % static_cast<int>(5 * gAppTickRate.ticksPerSecond()) == 0) {
