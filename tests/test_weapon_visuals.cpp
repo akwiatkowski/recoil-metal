@@ -1098,11 +1098,21 @@ TEST_CASE("a beam burst hangs its authored start- and end-point emitters", "[wea
     visuals.definitions[rm::foldedVisualKey("test_zap:Zap#fxbeamstartpoint")] = {0};
     visuals.definitions[rm::foldedVisualKey("test_zap:Zap#fxbeamendpoint")] = {1};
     visuals.scales[rm::foldedVisualKey("test_zap:Zap#fxbeamendpoint")] = 0.5f;
+    rm::app::UnitScene scene;
+    rm::unitdef::UnitDef def;
+    def.name = "test_zap";
+    auto& weapon = def.weapons.emplace_back();
+    weapon.label = "Zap";
+    weapon.visualMuzzleOffset = std::array<float,3>{10,20,0};
+    const auto type = scene.catalog.add(&def);
+    const auto shooter = scene.store.spawn({.type=type});
+    const auto target = scene.store.spawn({.type=type, .transform={.x=rm::sim::Fx::fromInt(100)}});
     const rm::sim::Event fired{.kind = rm::sim::EventKind::BeamFired,
+        .unit = shooter, .instigator = target,
         .at = {rm::sim::Fx::fromInt(100), {}, {}},
         .at2 = {rm::sim::Fx::fromInt(10), rm::sim::Fx::fromInt(20), {}},
         .visualId = "test_zap:Zap"};
-    rm::CombatEffectState state;
+    auto& state = scene.combatEffectState;
     std::vector<rm::Particle> out;
     rm::emitCombatEffects(out, std::array{fired}, &visuals, &state);
     const auto at = [&](std::uint32_t id) {
@@ -1116,6 +1126,17 @@ TEST_CASE("a beam burst hangs its authored start- and end-point emitters", "[wea
     REQUIRE(endIt != state.bursts.end());
     CHECK(endIt->position[0] == Catch::Approx(100));
     CHECK(endIt->scale == Catch::Approx(0.5f));
+    scene.store.transforms()[shooter.index].x = rm::sim::Fx::fromInt(5);
+    scene.store.transforms()[target.index].x = rm::sim::Fx::fromInt(120);
+    scene.updateCombatAttachments();
+    CHECK(startIt->position[0] == Catch::Approx(15));
+    CHECK(endIt->position[0] == Catch::Approx(120));
+    scene.store.kill(target);
+    const auto replacement = scene.store.spawn({.type=type});
+    REQUIRE(replacement.index == target.index);
+    scene.updateCombatAttachments();
+    REQUIRE(at(1) != state.bursts.end());
+    CHECK(at(1)->position[0] == Catch::Approx(120));
 }
 TEST_CASE("a fired shot also bursts its authored rack-charge effects", "[weapon-visuals]") {
     // `AAATemporalFizzWeapon.PlayFxRackSalvoChargeSequence` (`lua/lua/aeonweapons.lua:459-470`):

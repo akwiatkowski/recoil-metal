@@ -69,7 +69,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
     const auto burst = [&](const std::string& key, std::array<float,3> position,
                            std::array<float,3> direction, sim::UnitId owner = {},
                            const std::string& weapon = "", std::uint8_t muzzleIndex = 0,
-                           float scale = 1.0f) {
+                           float scale = 1.0f, sim::UnitId target = {}) {
         if (!visuals || !visuals->contains(key)) return false;
         for (const auto id : visuals->find(key)) {
             const auto& material = visuals->materials[id];
@@ -85,7 +85,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 if (material.snapToWaterline) origin[1] = *waterLevelElmos;
             }
             state->bursts.push_back({id, origin, 0, ++state->seed,
-                visuals->scale(key) * scale, owner, weapon, direction, muzzleIndex});
+                visuals->scale(key) * scale, owner, weapon, direction, muzzleIndex, target});
         }
         return true;
     };
@@ -193,7 +193,9 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             // e.g. `ZapperCollisionBeam` (`defaultcollisionbeams.lua:64-67`) ends
             // on `cannon_muzzle_flash_01` plus `sparks_07`.
             (void)burst(event.visualId + "#FxBeamStartPoint", from, direction, event.unit, event.visualId);
-            (void)burst(event.visualId + "#FxBeamEndPoint", to, direction, event.unit, event.visualId);
+            // No muzzle binding: a ground strike must stay at the event position.
+            (void)burst(event.visualId + "#FxBeamEndPoint", to, direction,
+                        event.unit, {}, 0, 1.0f, event.instigator);
             if (visuals && state && !visuals->find(event.visualId).empty()) {
                 // A weapon fires one beam at a time: a new shot replaces the live one rather
                 // than stacking a second strip on top of it. The strips themselves are drawn

@@ -33,6 +33,8 @@ struct CombatEffectBurst {
     std::string weapon;
     std::array<float,3> direction{};
     std::uint8_t muzzleIndex = 0;
+    /// Beam strike emitters follow the victim, not the gun that owns their lifetime.
+    sim::UnitId target{};
     bool started = false;
 };
 /// A beam that is still being drawn. The firing event fixes its lifetime; the app moves

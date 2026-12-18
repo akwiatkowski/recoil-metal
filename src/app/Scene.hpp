@@ -304,10 +304,21 @@ struct UnitScene {
         std::erase_if(combatEffectState.bursts, [&](const auto& emitter) {
             return emitter.owner.generation != 0 && !store.alive(emitter.owner);
         });
-        for (auto& emitter : combatEffectState.bursts)
-            if (const auto position = weaponMuzzle(emitter.owner, emitter.weapon,
-                                                   emitter.muzzleIndex))
-                emitter.position = *position;
+        // Both the strip and its strike emitters hold the last contact if the
+        // target dies. A recycled slot must not move either end of a beam.
+        const auto followTarget = [&](rm::sim::UnitId target, std::array<float,3>& position) {
+            if (!store.alive(target)) return;
+            const auto& at = store.transforms()[target.index];
+            position = {rm::sim::fxToFloat(at.x), rm::sim::fxToFloat(at.y), rm::sim::fxToFloat(at.z)};
+        };
+        for (auto& emitter : combatEffectState.bursts) {
+            if (emitter.target.generation != 0) {
+                followTarget(emitter.target, emitter.position);
+            } else if (!emitter.weapon.empty()) {
+                if (const auto muzzle = weaponMuzzle(emitter.owner, emitter.weapon, emitter.muzzleIndex))
+                    emitter.position = *muzzle;
+            }
+        }
         // A live beam follows its shooter's muzzle and its target; it dies with the shooter,
         // and a target that dies leaves the beam pointing where it last stood.
         std::erase_if(combatEffectState.beams, [&](const rm::CombatBeam& beam) {
@@ -315,11 +326,7 @@ struct UnitScene {
         });
         for (auto& beam : combatEffectState.beams) {
             if (const auto muzzle = weaponMuzzle(beam.owner, beam.weapon)) beam.from = *muzzle;
-            if (beam.target.generation != 0 && store.alive(beam.target)) {
-                const auto& transform = store.transforms()[beam.target.index];
-                beam.to = {rm::sim::fxToFloat(transform.x), rm::sim::fxToFloat(transform.y),
-                           rm::sim::fxToFloat(transform.z)};
-            }
+            followTarget(beam.target, beam.to);
         }
     }
     std::deque<rm::Model> models;
