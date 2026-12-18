@@ -203,6 +203,8 @@ struct Projectile {
     /// Where the shot left the muzzle, so a ribbon trail can start there rather than one
     /// tick downrange. Presentation only.
     std::array<Fx, 3> visualOrigin{};
+    /// Trail attachment when several weapons share the same projectile definition.
+    int visualWeaponIndex = -1;
     /// Presentation identity, assigned by ProjectileTrails the first time it sees the shot
     /// and never by the sim. Zero until then. The projectile list compacts on impact, so an
     /// index cannot name a shot across ticks; this can.

@@ -111,9 +111,9 @@ function visualEmitters(path, label, effect)
         local weapon = class.Weapons and class.Weapons[label]
         local beam = weapon and weapon.BeamType
         if effect then
-            -- `PlayFxMuzzleChargeSequence` (`defaultweapons.lua`): the charge
-            -- flash lives on the WEAPON like the fire flash, not on the beam.
-            local source = (effect == 'FxMuzzleFlash' or effect == 'FxChargeMuzzleFlash') and weapon or beam
+            -- Both charge lists belong to the weapon, even when it fires a beam.
+            local source = (effect == 'FxMuzzleFlash' or effect == 'FxChargeMuzzleFlash'
+                            or effect == 'FxChargeEffects') and weapon or beam
             if source then
                 add(source[effect])
                 local suffix = effect:match('^FxImpact(.+)$')

@@ -3604,6 +3604,8 @@ TEST_CASE("a dual manipulator alternates its two posed muzzles", "[turret]") {
         if (event.kind != rm::sim::EventKind::WeaponFired) continue;
         REQUIRE(fired < shots.size());
         CHECK(event.visualMuzzleIndex == fired % 2);
+        CHECK(event.visualWeaponIndex == 0);
+        CHECK(shots[fired].visualWeaponIndex == event.visualWeaponIndex);
         CHECK(event.at2 == shots[fired].visualOrigin);
         ++fired;
     }

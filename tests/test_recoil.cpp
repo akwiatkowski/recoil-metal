@@ -474,6 +474,8 @@ TEST_CASE("a fired rack stamps its reload clip from the fire tick", "[recoil]") 
 
     rm::unitdef::UnitDef launcher;
     launcher.name = "test_reload_rack";
+    launcher.weapons.push_back({.label = "rack"});  // same FX label, different rack
+    launcher.weapons.push_back({.label = "rack", .animationReload = "test_reload"});
     launcher.motion = rm::unitdef::MotionType::Land;
     launcher.health = rm::sim::Mag::fromInt(100);
     launcher.categories = {"LAND"};
@@ -520,10 +522,12 @@ TEST_CASE("a fired rack stamps its reload clip from the fire tick", "[recoil]") 
         .kind = rm::sim::EventKind::WeaponFired,
         .unit = first,
         .army = 0,
+        .visualId = "test_reload_rack:rack",
+        .visualWeaponIndex = 1,
     });
     (void)rm::app::advanceMatch(runner, 99, 9.9f);
-    REQUIRE(scene.reloadTick.contains(first.index));
-    CHECK(scene.reloadTick[first.index] == 99);
+    REQUIRE(scene.rackReloads.contains(first.index));
+    CHECK(scene.rackReloads[first.index].tick == 99);
     scene.publish(109);
     scene.publish(109);
     scene.gatherForDrawing(1.0f, nullptr, {}, 0.0f);

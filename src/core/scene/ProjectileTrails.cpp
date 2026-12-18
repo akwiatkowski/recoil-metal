@@ -74,7 +74,7 @@ void ProjectileTrails::update(std::span<sim::Projectile> shots, const WeaponVisu
             // resolver names one, else the sim's own visual origin.
             std::optional<std::array<float, 3>> origin;
             if (originFor) {
-                origin = originFor(shot.firedBy, shot.visualId);
+                origin = originFor(shot);
             }
             if (!origin) {
                 origin = toFloat(shot.visualOrigin);

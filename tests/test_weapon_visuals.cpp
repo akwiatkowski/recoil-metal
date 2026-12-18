@@ -501,6 +501,38 @@ TEST_CASE("overlapping flashes stay on the barrels that fired them", "[weapon-vi
     CHECK(state.bursts[1].position[0] == Catch::Approx(8));
 }
 
+TEST_CASE("shared weapon labels keep independent beams and trail origins", "[weapon-visuals]") {
+    rm::app::UnitScene scene;
+    rm::unitdef::UnitDef def;
+    def.name = "Twin";
+    for (float x : {-2.0f, 2.0f}) {
+        auto& gun = def.weapons.emplace_back();
+        gun.label = "Laser";
+        gun.projectileId = "bolt";
+        gun.visualMuzzleOffset = std::array<float,3>{x,0,0};
+    }
+    const auto type = scene.catalog.add(&def);
+    const auto shooter = scene.store.spawn({.type=type});
+    const auto target = scene.store.spawn({.type=type, .transform={.z=rm::sim::Fx::fromInt(100)}});
+    rm::sim::Event left{.kind=rm::sim::EventKind::BeamFired, .unit=shooter, .instigator=target,
+        .visualId="Twin:Laser", .visualWeaponIndex=0, .visualDuration=rm::sim::Fx::fromInt(1)};
+    auto right = left;
+    right.visualWeaponIndex = 1;
+    auto& visuals = scene.weaponVisuals;
+    visuals.materials.emplace_back().width = 1;
+    visuals.definitions["twin:laser"] = {0};
+    auto& state = scene.combatEffectState;
+    std::vector<rm::Particle> particles;
+    rm::emitCombatEffects(particles, std::array{left, right}, &visuals, &state);
+    scene.updateCombatAttachments();
+    REQUIRE(state.beams.size() == 2);
+    CHECK(state.beams[0].from[0] == Catch::Approx(-2));
+    CHECK(state.beams[1].from[0] == Catch::Approx(2));
+    const auto tip = scene.trailOrigin(shooter, "bolt", 1);
+    REQUIRE(tip);
+    CHECK((*tip)[0] == Catch::Approx(2));
+}
+
 TEST_CASE("event emitters honour finite, unbounded and explicitly empty definitions", "[weapon-visuals]") {
     rm::WeaponVisuals visuals;
     rm::WeaponMaterial material;
@@ -920,9 +952,10 @@ TEST_CASE("charge muzzle flashes resolve from their authored effect list", "[wea
                   "    FxMuzzleFlash = { [[/effects/emitters/fire_emit.bp]] },\n"
                   "    FxChargeMuzzleFlash = { [[/effects/emitters/charge_emit.bp]] },\n"
                   "    FxChargeMuzzleFlashScale = 2,\n"
+                  "    FxChargeEffects = { [[/effects/emitters/rack_emit.bp]] },\n"
                   "}\n";
     }
-    for (const char* name : {"fire_emit.bp", "charge_emit.bp"}) {
+    for (const char* name : {"fire_emit.bp", "charge_emit.bp", "rack_emit.bp"}) {
         std::ofstream emit(root / ("effects/emitters/" + std::string{name}));
         emit << "EmitterBlueprint {\n"
                 "    Texture = [[/textures/particles/dot.dds]],\n"
@@ -965,6 +998,9 @@ TEST_CASE("charge muzzle flashes resolve from their authored effect list", "[wea
     REQUIRE(charge.size() == 1);
     CHECK(visuals.materials[charge.front()].emitter == "/effects/emitters/charge_emit.bp");
     CHECK(visuals.scale("XSA0001:Cannon#FxChargeMuzzleFlash") == Catch::Approx(2.0f));
+    const auto rack = visuals.find("XSA0001:Cannon#FxChargeEffects");
+    REQUIRE(rack.size() == 1);
+    CHECK(visuals.materials[rack.front()].emitter == "/effects/emitters/rack_emit.bp");
 }
 TEST_CASE("the offline capture loop feeds the scene waterline to effect gating", "[weapon-visuals]") {
     // The windowed loop passes `waterLevelForEffects()` into `emitCombatEffects`,

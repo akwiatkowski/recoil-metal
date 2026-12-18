@@ -18,6 +18,7 @@
 #include "core/sim/Events.hpp"
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct CombatEffectBurst {
     /// Beam strike emitters follow the victim, not the gun that owns their lifetime.
     sim::UnitId target{};
     bool started = false;
+    int weaponIndex = -1;
 };
 /// A beam that is still being drawn. The firing event fixes its lifetime; the app moves
 /// `from` to the shooter's muzzle and `to` to the target each tick, and every tick draws
@@ -49,6 +51,8 @@ struct CombatBeam {
     std::array<float,3> to{};
     float age = 0;               ///< seconds since the shot
     float remaining = 0;         ///< seconds still to draw
+    int weaponIndex = -1;
+    std::uint8_t muzzleIndex = 0;
 };
 
 /// A death still smoking: position, corpse size, and age. Ticks exhale one puff
@@ -62,6 +66,20 @@ struct DeathPlume {
 };
 inline constexpr float kPlumeDurationSeconds = 2.0f;
 inline constexpr std::size_t kMaxPlumes = 16;
+
+/// A render-only trigger. Charging is not a shot: it must never reach audio,
+/// projectile creation or the simulation's event queue.
+struct CombatCharge {
+    sim::UnitId owner;
+    std::string weapon;
+    std::array<float, 3> position;
+    std::array<float, 3> direction;
+    std::uint8_t muzzleIndex;
+    bool muzzle;
+    bool rack;
+    int weaponIndex = -1;
+};
+
 /// Ranges in the most recent tick's particle output. They expire before the next
 /// compaction, so smoke already in flight never follows a later turret turn.
 struct CombatAttachment {
@@ -75,6 +93,7 @@ struct CombatAttachment {
     std::uint8_t muzzleIndex;
     std::array<float,3> from;
     std::array<float,3> to{};
+    int weaponIndex = -1;
 };
 
 struct CombatEffectState {
@@ -83,6 +102,9 @@ struct CombatEffectState {
     std::vector<CombatAttachment> attachments;
     std::vector<DeathPlume> plumes;
     std::uint32_t seed = 1;
+    /// The match supplies this tick's charge lists, including cold starts.
+    /// A standalone shot preview has no clock and plays both lists on fire.
+    std::optional<std::vector<CombatCharge>> charges;
 };
 
 /// What kind of muzzle a shot left, for the fallback flash. The authored

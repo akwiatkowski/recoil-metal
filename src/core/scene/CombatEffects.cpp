@@ -71,7 +71,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
     const auto burst = [&](const std::string& key, std::array<float,3> position,
                            std::array<float,3> direction, sim::UnitId owner = {},
                            const std::string& weapon = "", std::uint8_t muzzleIndex = 0,
-                           float scale = 1.0f, sim::UnitId target = {}) {
+                           int weaponIndex = -1, float scale = 1.0f, sim::UnitId target = {}) {
         if (!visuals || !visuals->contains(key)) return false;
         for (const auto id : visuals->find(key)) {
             const auto& material = visuals->materials[id];
@@ -87,10 +87,22 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 if (material.snapToWaterline) origin[1] = *waterLevelElmos;
             }
             state->bursts.push_back({id, origin, 0, ++state->seed,
-                visuals->scale(key) * scale, owner, weapon, direction, muzzleIndex, target});
+                visuals->scale(key) * scale, owner, weapon, direction, muzzleIndex, target, false, weaponIndex});
         }
         return true;
     };
+    const bool sequenced = state && state->charges.has_value();
+    if (sequenced) {
+        for (const CombatCharge& charge : *state->charges) {
+            if (charge.rack)
+                (void)burst(charge.weapon + "#FxChargeEffects", charge.position, charge.direction,
+                            charge.owner, charge.weapon, charge.muzzleIndex, charge.weaponIndex);
+            if (charge.muzzle)
+                (void)burst(charge.weapon + "#FxChargeMuzzleFlash", charge.position, charge.direction,
+                            charge.owner, charge.weapon, charge.muzzleIndex, charge.weaponIndex);
+        }
+        state->charges->clear();
+    }
     for (const sim::Event& event : events) {
         const std::array<float,3> direction{sim::fxToFloat(event.visualDirection[0]),
             sim::fxToFloat(event.visualDirection[1]), sim::fxToFloat(event.visualDirection[2])};
@@ -99,19 +111,13 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             const std::array<float,3> muzzle{sim::fxToFloat(event.at2[0]),
                 sim::fxToFloat(event.at2[1]), sim::fxToFloat(event.at2[2])};
             const bool fired = burst(event.visualId + "#FxMuzzleFlash", muzzle, direction,
-                                     event.unit, event.visualId, event.visualMuzzleIndex);
-            // Retail `PlayFxMuzzleChargeSequence` (`defaultweapons.lua:177-182`): the charge
-            // flash is a second authored list at the same muzzle, not an alternative to
-            // the fire flash — the fallback below is still skipped when the fire list exists.
-            (void)burst(event.visualId + "#FxChargeMuzzleFlash", muzzle, direction,
-                        event.unit, event.visualId, event.visualMuzzleIndex);
-            // Retail `AAATemporalFizzWeapon.PlayFxRackSalvoChargeSequence`
-            // (`lua/lua/aeonweapons.lua:459-470`): the rack-charge flash is a third
-            // authored list (`FxChargeEffects`, e.g. `SAAOlarisCannonWeapon`'s
-            // `SOlarisCannonMuzzleCharge`), created at the charge muzzles — same
-            // muzzle here, since the scene has no rack-charge event or bone table.
-            (void)burst(event.visualId + "#FxChargeEffects", muzzle, direction,
-                        event.unit, event.visualId, event.visualMuzzleIndex);
+                                     event.unit, event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+            if (!sequenced) {
+                (void)burst(event.visualId + "#FxChargeMuzzleFlash", muzzle, direction,
+                            event.unit, event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+                (void)burst(event.visualId + "#FxChargeEffects", muzzle, direction,
+                            event.unit, event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+            }
             if (fired) break;
             {
             const ShotClass cls =
@@ -150,7 +156,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             });
             if (state && event.unit.generation != 0) {
                 state->attachments.push_back({Kind::Muzzle, firstFlash, into.size() - firstFlash,
-                    event.unit, {}, event.visualId, event.visualMuzzleIndex, at});
+                    event.unit, {}, event.visualId, event.visualMuzzleIndex, at, {}, event.visualWeaponIndex});
             }
             // The recoil smoke: premultiplied grey drifting BACK along the bore, the
             // direction the shot did not go. A missile's backblast is bigger and
@@ -189,30 +195,36 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             const std::array<float, 3> from = {sim::fxToFloat(event.at2[0]),
                                                sim::fxToFloat(event.at2[1]),
                                                sim::fxToFloat(event.at2[2])};
-            (void)burst(event.visualId + "#FxMuzzleFlash", from, direction, event.unit, event.visualId);
-            // The charge flash is its own authored list beside the fire flash
-            // (`defaultweapons.lua:177-182`, same as the `WeaponFired` branch):
-            // a beam's start flash never draws without this burst.
-            (void)burst(event.visualId + "#FxChargeMuzzleFlash", from, direction, event.unit, event.visualId);
+            (void)burst(event.visualId + "#FxMuzzleFlash", from, direction, event.unit,
+                        event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+            if (!sequenced) {
+                (void)burst(event.visualId + "#FxChargeMuzzleFlash", from, direction,
+                            event.unit, event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+                (void)burst(event.visualId + "#FxChargeEffects", from, direction,
+                            event.unit, event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
+            }
             // The collision beam's endpoint emitters hang at the bones
             // (`CollisionBeam.lua:98-112` `CreateBeamEffects`): `FxBeamStartPoint`
             // at bone 0 (the muzzle), `FxBeamEndPoint` at bone 1 (the strike) —
             // e.g. `ZapperCollisionBeam` (`defaultcollisionbeams.lua:64-67`) ends
             // on `cannon_muzzle_flash_01` plus `sparks_07`.
-            (void)burst(event.visualId + "#FxBeamStartPoint", from, direction, event.unit, event.visualId);
+            (void)burst(event.visualId + "#FxBeamStartPoint", from, direction, event.unit,
+                        event.visualId, event.visualMuzzleIndex, event.visualWeaponIndex);
             // No muzzle binding: a ground strike must stay at the event position.
             (void)burst(event.visualId + "#FxBeamEndPoint", to, direction,
-                        event.unit, {}, 0, 1.0f, event.instigator);
+                        event.unit, {}, 0, -1, 1.0f, event.instigator);
             if (visuals && state && !visuals->find(event.visualId).empty()) {
                 // A weapon fires one beam at a time: a new shot replaces the live one rather
                 // than stacking a second strip on top of it. The strips themselves are drawn
                 // below, one per tick, so the endpoints can move while the beam lasts.
                 std::erase_if(state->beams, [&](const CombatBeam& live) {
-                    return live.owner == event.unit && live.weapon == event.visualId;
+                    return live.owner == event.unit && live.weapon == event.visualId
+                           && live.weaponIndex == event.visualWeaponIndex;
                 });
                 state->beams.push_back(CombatBeam{.weapon = event.visualId, .owner = event.unit,
                     .target = event.instigator, .from = from, .to = to,
-                    .remaining = std::max(sim::fxToFloat(event.visualDuration), seconds)});
+                    .remaining = std::max(sim::fxToFloat(event.visualDuration), seconds),
+                    .weaponIndex = event.visualWeaponIndex, .muzzleIndex = event.visualMuzzleIndex});
             } else {
                 const float dx = to[0] - from[0];
                 const float dy = to[1] - from[1];
@@ -247,7 +259,8 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 }
                 if (state && event.unit.generation != 0) {
                     state->attachments.push_back({Kind::BeamNodes, firstNode, into.size() - firstNode,
-                        event.unit, event.instigator, event.visualId, 0, from, to});
+                        event.unit, event.instigator, event.visualId, event.visualMuzzleIndex,
+                        from, to, event.visualWeaponIndex});
                 }
             }
             if (burst(event.visualId + "#FxImpactUnit", to, direction)) break;
@@ -291,7 +304,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     if (!visuals->contains(key)) {
                         key = "terrain:" + spec->second.kind + ":" + std::to_string(kDefaultCode);
                     }
-                    terrainAuthored = burst(key, at, direction, {}, "", 0, spec->second.scale);
+                    terrainAuthored = burst(key, at, direction, {}, "", 0, -1, spec->second.scale);
                 }
             }
             if (classAuthored || terrainAuthored) break;
@@ -428,7 +441,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 state->attachments.push_back({
                     emitter.target.generation != 0 ? Kind::Strike : Kind::Muzzle,
                     first, into.size() - first, emitter.owner, emitter.target,
-                    emitter.weapon, emitter.muzzleIndex, emitter.position});
+                    emitter.weapon, emitter.muzzleIndex, emitter.position, {}, emitter.weaponIndex});
             }
             emitter.age = end;
             emitter.started = true;
@@ -446,7 +459,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             for (auto i = first; i < into.size(); ++i) into[i].age = beam.age;
             if (beam.owner.generation != 0 && into.size() != first) {
                 state->attachments.push_back({Kind::Beam, first, into.size() - first,
-                    beam.owner, beam.target, beam.weapon, 0, beam.from, beam.to});
+                    beam.owner, beam.target, beam.weapon, beam.muzzleIndex, beam.from, beam.to, beam.weaponIndex});
             }
             beam.age += seconds;
             beam.remaining -= seconds;

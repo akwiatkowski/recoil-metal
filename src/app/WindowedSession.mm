@@ -2331,8 +2331,8 @@ int runWindowed(const Session& session) {
                 // they are drawn, so a shot that leaves the fog brings its history with it.
                 units.projectileTrails.update(units.projectiles, units.weaponVisuals,
                     gAppTickRate.secondsPerTick(),
-                    [&](rm::sim::UnitId id, std::string_view key) {
-                        return units.trailOrigin(id, key);
+                    [&](const rm::sim::Projectile& shot) {
+                        return units.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex);
                     });
 
                 // The match, announced once. The frame loop draws the fight rather than

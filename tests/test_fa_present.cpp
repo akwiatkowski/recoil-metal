@@ -8,6 +8,7 @@
 // particles cannot move the sim's random stream, and a shot sounds where it
 // happened. (WP-37's rows — wreck blocking, decal writes, water scorch — are
 // covered in test_fa_terrain.cpp.)
+#include "app/Match.hpp"
 #include "app/SceneBuild.hpp"
 #include "core/audio/CueEvents.hpp"
 #include "core/audio/Mixer.hpp"
@@ -74,6 +75,111 @@ TEST_CASE("C-293: turret pose is sim-serialized state, not a render cache",
     std::vector<rm::sim::Economy> economies(1);
     rm::sim::Match match{.armies = armies, .economies = economies};
     CHECK(rm::sim::hashMatch(roster.store, match) != rm::sim::hashMatch(turned, match));
+}
+
+TEST_CASE("only the firing rack kicks, charges its next barrel and reloads after the salvo",
+          "[fa-present][weapon-sequence]") {
+    const auto field = flatField();
+    rm::app::UnitScene scene;
+    scene.armies = rm::sim::freeForAll(2);
+    scene.players = rm::sim::onePlayerPerArmy(2, 0);
+    scene.economies.resize(2);
+    const auto& rate = rm::app::gAppTickRate;
+
+    rm::unitdef::Weapon gun;
+    gun.label = "aux";
+    gun.role = rm::unitdef::WeaponRole::DirectFire;
+    gun.targetPriorities = {{"LAND"}};
+    gun.damage = rm::test::mag(1);
+    gun.maxRange = rm::test::fx(200);
+    gun.muzzleVelocityElmosPerSecond = 100;
+    gun.turreted = true;
+    gun.rateOfFire = 1.25f;
+    rm::unitdef::UnitDef tank;
+    tank.name = "tank";
+    tank.motion = rm::unitdef::MotionType::Land;
+    tank.weapons.push_back(gun);
+    gun.label = "main";
+    gun.rateOfFire = 1;
+    gun.burstSize = 2;
+    gun.burstDelay = rm::sim::seconds(0.4f);
+    gun.muzzleChargeDelaySeconds = 0.2f;
+    gun.rackSalvoCharge = rm::sim::seconds(0.2f);
+    gun.rackSalvoReload = rm::sim::seconds(0.8f);
+    gun.animationReload = "rack.sca";
+    gun.visualMuzzleOffset = std::array{1.0f, 1.0f, 3.0f};
+    gun.visualMuzzle2Offset = std::array{-1.0f, 1.0f, 3.0f};
+    gun.turretYawSpeedRadPerSecond = gun.turretPitchSpeedRadPerSecond = 5;
+    gun.firingToleranceBrads = rm::unitdef::firingToleranceBradsFromDegrees(10);
+    tank.weapons.push_back(gun);
+    scene.definitions.push_back(tank);
+    const auto type = scene.catalog.add(&scene.definitions.back(), rate);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), 1.0f);
+    scene.catalog.setTurretMount(type, {.weapon = 1, .muzzle = *gun.visualMuzzleOffset,
+        .pitchPivot = {1, 1, 0}, .muzzle2 = *gun.visualMuzzle2Offset,
+        .pitchPivot2 = {-1, 1, 0}, .dual = true});
+    scene.models.emplace_back();
+    scene.animations.push_back({.duration = 2.0f});
+    scene.batches.push_back({.model = &scene.models.back(), .turretWeapon = 1,
+        .recoilDistanceElmos = -1, .recoilReturnPerTick = 1,
+        .reloadAnimation = &scene.animations.back()});
+    scene.setBatchForType(type, 0);
+    auto health = rm::sim::initialHealth(rm::test::mag(100));
+    health.reloadRemaining = {0, 2};
+    const auto shooter = scene.store.spawn({.type = type, .motion = rm::app::motionFor(tank, 0),
+        .health = health});
+    rm::unitdef::UnitDef target;
+    target.name = "target";
+    target.categories = {"LAND"};
+    scene.definitions.push_back(target);
+    const auto targetType = scene.catalog.add(&scene.definitions.back(), rate);
+    scene.setTypeTraits(targetType, rm::data::moveDefFor(target), 1.0f);
+    const auto targetId = scene.store.spawn({.type = targetType,
+        .transform = {.z = rm::test::fx(100)}, .motion = rm::app::motionFor(target, 1),
+        .health = rm::sim::initialHealth(rm::test::mag(100))});
+
+    auto& visuals = scene.weaponVisuals;
+    visuals.materials.resize(3);
+    visuals.definitions["tank:main#fxmuzzleflash"] = {0};
+    visuals.definitions["tank:main#fxchargemuzzleflash"] = {1};
+    visuals.definitions["tank:main#fxchargeeffects"] = {2};
+    rm::app::PassabilitySet passability{field, false, 0.0f};
+    rm::vfs::Vfs content;
+    auto runner = rm::app::makeMatchRunner(scene, field, passability, content, {}, {});
+    runner.scripts.clear();
+
+    std::array<std::vector<int>, 3> starts;
+    std::vector<rm::Particle> particles;
+    auto& effects = scene.combatEffectState;
+    for (int tick = 0; tick <= 15; ++tick) {
+        CAPTURE(tick);
+        (void)rm::app::advanceMatch(runner, tick, static_cast<float>(tick) * rate.secondsPerTick());
+        rm::emitCombatEffects(particles, scene.events.all(), &visuals, &effects,
+                              rate.secondsPerTick());
+        for (const auto& burst : effects.bursts) {
+            if (burst.age != 0.0f) continue;
+            starts[burst.material].push_back(tick);
+            if (tick == 2) {
+                CHECK(burst.muzzleIndex == 1);
+                CHECK(burst.position[0] == Catch::Approx(-1.0f));
+            }
+        }
+        // Auxiliary fires at 0 and 8. Neither shot touches the other rig.
+        CHECK(scene.recoilShown.contains(shooter.index) == (tick == 1 || tick == 5 || tick == 15));
+        if (tick < 5) CHECK_FALSE(scene.rackReloads.contains(shooter.index));
+        if (tick == 8) {
+            scene.gatherForDrawing(1.0f);
+            REQUIRE(scene.batches[0].instances.size() == 1);
+            // Snapshot 9 is four ticks into the authored 0.8s reload, not the 2s file.
+            CHECK(scene.batches[0].instances.front().animationPhase == Catch::Approx(0.5f));
+        }
+    }
+    REQUIRE(scene.store.alive(targetId));
+    CHECK(starts[0] == std::vector<int>{1, 5, 15});
+    // First shot is cold. MuzzleChargeDelay 0.2 waits three ticks; only
+    // the start of the next salvo adds a separate two-tick rack lead.
+    CHECK(starts[1] == std::vector<int>{1, 2, 12});
+    CHECK(starts[2] == std::vector<int>{1, 10});
 }
 
 TEST_CASE("C-297: particle emission draws no sim randomness",

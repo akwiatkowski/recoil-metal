@@ -2506,6 +2506,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                     // represents — the pair `engagedShooters` counts next tick.
                     Projectile& interceptor = projectiles.back();
                     interceptor.serial = projectileSerial(tick, pushIndex);
+                    interceptor.visualWeaponIndex = static_cast<int>(w);
                     interceptor.interceptTargetIndex = targetIndex;
                     interceptor.interceptTargetSerial = targetSerial;
                     if (muzzled && mount.dual) {
@@ -2521,6 +2522,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                  .at = from,
                                  .at2 = projectiles.back().position,
                                  .visualId = def->name + ":" + weapon.label,
+                                 .visualWeaponIndex = static_cast<int>(w),
                                  .visualDirection = {targetPosition[0]-from[0], targetPosition[1]-from[1], targetPosition[2]-from[2]},
                                 .launchVelocity = projectiles.back().velocity,
                                 .visualBarrel = muzzled
@@ -2716,6 +2718,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                  .at = to,
                                  .at2 = from,
                                  .visualId = def->name + ":" + weapon.label,
+                                 .visualWeaponIndex = static_cast<int>(w),
                                  .visualDuration =
                                      Fx::fromRatio(static_cast<std::int32_t>(rates.reloadTicks),
                                                    static_cast<std::int32_t>(rate.ticksPerSecond())),
@@ -2749,6 +2752,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                                     : kMuzzleHeight),
                                          from[2]},
                                  .visualId = def->name + ":" + weapon.label,
+                                 .visualWeaponIndex = static_cast<int>(w),
                                  .visualDuration = weapon.beamVisualLifetime > Fx{}
                                      ? weapon.beamVisualLifetime
                                      : Fx::fromRatio(static_cast<std::int32_t>(rates.reloadTicks),
@@ -2802,6 +2806,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                    : std::nullopt));
                     Projectile& launched = projectiles.back();
                     launched.serial = projectileSerial(tick, pushIndex);
+                    launched.visualWeaponIndex = static_cast<int>(w);
                     // `C-255`: the enhancement-widened blast rides the shot like
                     // `damage` above, so impact needs no catalog reach-back.
                     launched.damageRadiusElmos =
@@ -2828,6 +2833,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                  .at = from,
                                  .at2 = projectiles.back().position,
                                  .visualId = def->name + ":" + weapon.label,
+                                 .visualWeaponIndex = static_cast<int>(w),
                                  .visualDirection = {to[0]-from[0], to[1]-from[1], to[2]-from[2]},
                                 .launchVelocity = projectiles.back().velocity,
                                 .visualBarrel = muzzled
@@ -3018,6 +3024,7 @@ std::size_t fireOvercharge(UnitStore& store, const UnitCatalog& catalog,
                                                             motions[slot], false)}
                            : std::nullopt));
             projectiles.back().serial = projectileSerial(tick, pushIndex);
+            projectiles.back().visualWeaponIndex = static_cast<int>(w);
             projectiles.back().damageRadiusElmos =
                 weaponDamageRadiusFor(store, catalog, slot, weapon);
             const Fx effectiveRate = weaponRateOfFireFor(store, catalog, slot, weapon);
@@ -3032,6 +3039,7 @@ std::size_t fireOvercharge(UnitStore& store, const UnitCatalog& catalog,
                              .at = from,
                              .at2 = projectiles.back().position,
                              .visualId = def->name + ":" + weapon.label,
+                             .visualWeaponIndex = static_cast<int>(w),
                              .visualDirection = {to[0]-from[0], to[1]-from[1], to[2]-from[2]},
                              .launchVelocity = projectiles.back().velocity,
                          });
@@ -3192,6 +3200,7 @@ std::size_t fireMissiles(UnitStore& store, const UnitCatalog& catalog,
                            : std::nullopt));
             Projectile& missile = projectiles.back();
             missile.serial = projectileSerial(tick, pushIndex);
+            missile.visualWeaponIndex = static_cast<int>(w);
             missile.damageRadiusElmos =
                 weaponDamageRadiusFor(store, catalog, slot, weapon);
             // `C-262`: a ringed warhead carries its bands — the Yolona Oss's
@@ -3213,6 +3222,7 @@ std::size_t fireMissiles(UnitStore& store, const UnitCatalog& catalog,
                              .at = from,
                              .at2 = projectiles.back().position,
                              .visualId = def->name + ":" + weapon.label,
+                             .visualWeaponIndex = static_cast<int>(w),
                              .visualDirection = {to[0]-from[0], to[1]-from[1], to[2]-from[2]},
                              .launchVelocity = projectiles.back().velocity,
                          });

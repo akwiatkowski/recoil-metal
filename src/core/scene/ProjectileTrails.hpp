@@ -52,7 +52,7 @@ public:
     /// shooter's barrel tip, not the hull centre the sim fires from. Null keeps
     /// the sim's own visual origin.
     using OriginFor = std::function<std::optional<std::array<float, 3>>(
-        sim::UnitId, std::string_view)>;
+        const sim::Projectile&)>;
     void update(std::span<sim::Projectile> shots, const WeaponVisuals& visuals, float seconds,
                 const OriginFor& originFor = {});
 

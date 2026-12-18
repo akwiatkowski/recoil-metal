@@ -12,6 +12,7 @@
 #include "core/sim/SlowUpdate.hpp"
 #include "core/sim/StateHash.hpp"
 #include "core/sim/Transport.hpp"
+#include "core/unit/FaDuration.hpp"
 #include "core/log/Log.hpp"
 
 #include <algorithm>
@@ -1594,6 +1595,135 @@ void printEvents(const rm::sim::EventQueue& events, float now) {
     }
 }
 
+namespace {
+
+void noteWeaponFired(UnitScene& scene, const sim::Event& event, TickIndex tick) {
+    if (!scene.store.alive(event.unit)) return;
+    const auto slot = event.unit.index;
+    const auto type = scene.store.typeAt(slot);
+    const auto* def = scene.catalog.def(type);
+    const std::string_view key = event.visualId;
+    if (!def || !key.starts_with(def->name) || key.size() <= def->name.size()
+        || key[def->name.size()] != ':') return;
+    // Several racks can share one Lua effect label. Only use the label
+    // to identify the rack for events that do not name a weapon index.
+    const auto label = key.substr(def->name.size() + 1);
+    auto index = static_cast<std::size_t>(event.visualWeaponIndex);
+    if (event.visualWeaponIndex < 0) {
+        const auto found = std::ranges::find(def->weapons, label, &unitdef::Weapon::label);
+        index = static_cast<std::size_t>(found - def->weapons.begin());
+    }
+    if (index >= def->weapons.size()) return;
+    const auto gun = def->weapons.begin() + static_cast<std::ptrdiff_t>(index);
+    const auto& health = scene.store.health()[slot];
+    const int left = index < health.burstRemaining.size() ? health.burstRemaining[index] : 0;
+
+    const auto batch = scene.batchOf(type);
+    if (batch < scene.batches.size()) {
+        const auto& rig = scene.batches[batch];
+        if (index == rig.turretWeapon && rig.recoilDistanceElmos != 0.0f) {
+            auto& slide = scene.recoilShown[slot];
+            slide.rack = 1.0f;
+            if (rig.telescopeDistanceElmos != 0.0f) slide.telescope = 1.0f;
+        }
+        // The batch loads the first named clip. A different rack must not
+        // restart it, nor may a gap between shots start the reload.
+        if (left == 0 && rig.reloadAnimation && !gun->animationReload.empty()
+            && std::none_of(def->weapons.begin(), gun, [](const auto& earlier) {
+                   return !earlier.animationReload.empty();
+               })) {
+            const float seconds = gun->rackSalvoReload.value > 0.0f
+                ? gun->rackSalvoReload.value : rig.reloadAnimation->duration;
+            scene.rackReloads[slot] = {tick, seconds};
+        }
+    }
+
+    if (scene.weaponVisuals.definitions.empty()) return;
+    const bool muzzle = !scene.weaponVisuals.find(event.visualId + "#FxChargeMuzzleFlash").empty();
+    const bool rack = !scene.weaponVisuals.find(event.visualId + "#FxChargeEffects").empty();
+    if (!muzzle && !rack) return;
+    const auto id = std::pair{slot, index};
+    const auto prior = scene.pendingCharges.find(id);
+    const bool tracked = prior != scene.pendingCharges.end() && prior->second.owner == event.unit;
+    const bool first = !gun->bursts() || left == gun->burstSize - 1;
+    const bool startRack = rack && first && !(tracked && prior->second.rackShown);
+    const bool startMuzzle = muzzle && !(tracked && prior->second.muzzleShown);
+    // Cold start, untimed effect, or a shot with no predictable lead-in.
+    if (startRack || startMuzzle) {
+        const auto shot = scene.combatVisualEvent(event);
+        scene.combatEffectState.charges->push_back({
+            event.unit, event.visualId,
+            {sim::fxToFloat(shot.at2[0]), sim::fxToFloat(shot.at2[1]), sim::fxToFloat(shot.at2[2])},
+            {sim::fxToFloat(event.visualDirection[0]), sim::fxToFloat(event.visualDirection[1]),
+             sim::fxToFloat(event.visualDirection[2])},
+            event.visualMuzzleIndex, startMuzzle, startRack, static_cast<int>(index)});
+    }
+
+    const TickCount muzzleDelay = gun->muzzleChargeDelaySeconds > 0.0f
+        ? gAppTickRate.ticks(unitdef::faWaitSeconds(sim::seconds(gun->muzzleChargeDelaySeconds))) : 0;
+    const TickCount rackDelay = left == 0 ? gAppTickRate.ticks(gun->rackSalvoCharge) : 0;
+    // Rack charge precedes the muzzle wait. A single authored wait can
+    // drive either list, but the rack only charges once per salvo.
+    const TickCount muzzleLead = muzzle ? (muzzleDelay ? muzzleDelay : rackDelay) : 0;
+    const TickCount rackLead = rack && left == 0 ? rackDelay + muzzleDelay : 0;
+    if ((muzzleLead || rackLead) && !gun->manualFire && scene.store.alive(event.instigator)) {
+        scene.pendingCharges[id] = {event.unit, event.instigator, tick, muzzleLead, rackLead};
+    } else if (prior != scene.pendingCharges.end()) {
+        scene.pendingCharges.erase(prior);
+    }
+}
+
+void advanceCharges(UnitScene& scene, TickIndex tick) {
+    auto& charges = *scene.combatEffectState.charges;
+    for (auto it = scene.pendingCharges.begin(); it != scene.pendingCharges.end();) {
+        auto& pending = it->second;
+        if (!scene.store.alive(pending.owner) || !scene.store.alive(pending.target)) {
+            it = scene.pendingCharges.erase(it);
+            continue;
+        }
+        const auto [slot, index] = it->first;
+        ++it;
+        if (pending.fired == tick) continue;
+        const auto& health = scene.store.health()[slot];
+        const int remaining = health.reloadRemaining[index];
+        if (remaining <= 0) continue;
+        const auto lead = static_cast<TickCount>(remaining);
+        const bool muzzle = !pending.muzzleShown && lead <= pending.muzzleLead;
+        const bool rack = !pending.rackShown && lead <= pending.rackLead;
+        if (!muzzle && !rack) continue;
+
+        const auto type = scene.store.typeAt(slot);
+        const auto& def = *scene.catalog.def(type);
+        const auto& gun = def.weapons[index];
+        const auto& mount = scene.catalog.turretMount(type);
+        const std::uint8_t barrel = mount.present && mount.weapon == index && mount.dual
+            ? scene.store.motion()[slot].turretMuzzlePhase : 0;
+        const auto key = def.name + ":" + gun.label;
+        const auto& from = scene.store.transforms()[slot];
+        const auto* order = scene.store.orders()[slot].active();
+        const bool attack = order && order->kind() == sim::CommandKind::Attack;
+        const auto target = attack ? order->target() : pending.target;
+        if (!scene.store.alive(target)) continue;
+        const auto to = sim::automaticTrackPosition(target, scene.store.motion()[slot].armyIndex,
+            scene.store, scene.catalog, scene.armies, attack ? nullptr : &scene.intel, tick, gAppTickRate);
+        const auto height = gun.muzzleHeight > sim::Fx{} ? gun.muzzleHeight : sim::kMuzzleHeight;
+        const auto position = scene.weaponMuzzle(pending.owner, key, barrel, nullptr,
+                                                 static_cast<int>(index)).value_or(
+            std::array{sim::fxToFloat(from.x), sim::fxToFloat(from.y + height), sim::fxToFloat(from.z)});
+        charges.push_back({pending.owner, key, position,
+            {sim::fxToFloat(to[0] - from.x), sim::fxToFloat(to[1] - from.y),
+             sim::fxToFloat(to[2] - from.z)}, barrel, muzzle, rack, static_cast<int>(index)});
+        pending.muzzleShown |= muzzle;
+        pending.rackShown |= rack;
+    }
+    std::erase_if(charges, [&scene](const CombatCharge& charge) {
+        return !scene.alliedWithViewer(scene.store.motion()[charge.owner.index].armyIndex)
+            && !scene.visibleToViewer(charge.owner);
+    });
+}
+
+} // namespace
+
 /// A corpse this wide going up is news whatever side it was on: experimentals
 /// and their kin, not tanks. Smaller deaths alarm only their own alliance.
 inline constexpr float kBigExplosionRadiusElmos = 6.0f;
@@ -1832,7 +1962,13 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
             ++it;
         }
     }
+    auto& charges = scene.combatEffectState.charges;
+    if (!charges) charges.emplace();
+    charges->clear();
     for (const rm::sim::Event& event : scene.events.all()) {
+        if (event.kind == sim::EventKind::WeaponFired || event.kind == sim::EventKind::BeamFired) {
+            noteWeaponFired(scene, event, runner.tick);
+        }
         if (scene.trialAlignmentDebug && event.kind == rm::sim::EventKind::WeaponFired) {
             scene.trialAlignmentShots.emplace_back(event, runner.tick);
         }
@@ -1841,7 +1977,8 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
             // A recycled slot must not inherit its predecessor's deploy time or
             // rally point.
             scene.deployedTick.erase(event.unit.index);
-            scene.reloadTick.erase(event.unit.index);
+            scene.rackReloads.erase(event.unit.index);
+            scene.recoilShown.erase(event.unit.index);
             scene.rallyPoints.erase(event.unit.index);
             // The victim's type is still in its slot: `types_` is written only at spawn
             // and a corpse's slot is recycled by a LATER spawn, all of which happen in
@@ -1969,29 +2106,6 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
                                  rm::sim::fxToFloat(event.at[1]),
                                  rm::sim::fxToFloat(terrain.waterLevel()),
                                  static_cast<rm::TickIndex>(tickIndex));
-        } else if (event.kind == rm::sim::EventKind::WeaponFired) {
-            // The kick: a full slide the tick the shot leaves — retail's
-            // `SetSpeed(-1)` instant goal (defaultweapons.lua:276). Gated on
-            // the rack distance like retail's `bp.RackRecoilDistance != 0`
-            // (the flags alone would also kick a telescope-only rig, which
-            // retail never builds). Each channel kicks only when it has
-            // travel to kick through.
-            const rm::UnitTypeIndex shooterType = scene.store.typeAt(event.unit.index);
-            const std::size_t batch = scene.batchOf(shooterType);
-            if (batch != rm::app::UnitScene::kNoBatch && batch < scene.batches.size()
-                && scene.batches[batch].recoilDistanceElmos != 0.0f) {
-                rm::RecoilSlide& slide = scene.recoilShown[event.unit.index];
-                slide.rack = 1.0f;
-                if (scene.batches[batch].telescopeDistanceElmos != 0.0f) {
-                    slide.telescope = 1.0f;
-                }
-            }
-            // Authored rack reload: start the clip's one-shot clock on the
-            // slot — gather stamps the phase, the shader holds the last frame.
-            if (batch != rm::app::UnitScene::kNoBatch && batch < scene.batches.size()
-                && scene.batches[batch].reloadAnimation != nullptr) {
-                scene.reloadTick[event.unit.index] = static_cast<rm::TickIndex>(tickIndex);
-            }
         }
     }
 
@@ -2264,6 +2378,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     // the frame loop draws between the two.
     scene.publish(static_cast<rm::TickIndex>(tickIndex) + 1);
     scene.advanceSecondaryTurrets(static_cast<rm::TickIndex>(tickIndex));
+    advanceCharges(scene, runner.tick);
 
     // Five seconds of simulation time: useful attribution without a per-frame log flood.
     if (tracing && tickIndex % static_cast<int>(5 * gAppTickRate.ticksPerSecond()) == 0) {
@@ -2345,7 +2460,8 @@ void UnitScene::poseCombatParticles(std::span<rm::Particle> frame) const {
         if (binding.kind != Kind::Strike) {
             if (const auto where = drawnAt(binding.owner)) {
                 const auto& pose = drawScratch[where->batch][where->instance];
-                from = weaponMuzzle(binding.owner, binding.weapon, binding.muzzleIndex, &pose)
+                from = weaponMuzzle(binding.owner, binding.weapon, binding.muzzleIndex, &pose,
+                                    binding.weaponIndex)
                            .value_or(from);
             }
         }
@@ -2657,7 +2773,9 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
             nullptr, scene.waterLevelForEffects());
         rm::emitProjectileTrails(dust, scene.projectiles, &scene.weaponVisuals, kTickSeconds);
         scene.projectileTrails.update(scene.projectiles, scene.weaponVisuals, kTickSeconds,
-            [&](rm::sim::UnitId id, std::string_view key) { return scene.trailOrigin(id, key); });
+            [&](const rm::sim::Projectile& shot) {
+                return scene.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex);
+            });
         rm::emitDust(dust, emitters, field, kTickSeconds, dustDebt, dustSeed);
         rm::emitAmbient(dust, ambient, kTickSeconds, ambientDebt, dustSeed);
     }
@@ -2672,7 +2790,7 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
     //
     // Alpha 1 explicitly: a marched scene is a capture of one tick, and a blend of two would
     // make the screenshot depend on where the pre-run happened to stop.
-    scene.publish(0);
+    scene.publish(scene.snapshotCurrent.tick);
     scene.gatherForDrawing(1.0f);
     scene.poseCombatParticles(dust);
     scene.combatEffectState.attachments.clear();

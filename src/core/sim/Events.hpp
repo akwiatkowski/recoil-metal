@@ -316,6 +316,8 @@ struct Event {
 
     /// Presentation metadata copied before a shooter can die or its slot be reused.
     std::string visualId;
+    /// Several physical mounts can share one Lua weapon label. Previews have no slot.
+    int visualWeaponIndex = -1;
     Fx visualDuration{};
     std::array<Fx,3> visualDirection{};
     /// WeaponFired diagnostic: actual initial velocity in elmos/tick, before

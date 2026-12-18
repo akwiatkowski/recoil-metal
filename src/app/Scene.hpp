@@ -113,13 +113,16 @@ struct UnitScene {
     [[nodiscard]] std::optional<std::array<float,3>> weaponMuzzle(rm::sim::UnitId id,
                                                                 std::string_view key,
                                                                 int muzzleIndex = 0,
-                                                                const rm::UnitInstance* drawnPose = nullptr) const {
+                                                                const rm::UnitInstance* drawnPose = nullptr,
+                                                                int weaponIndex = -1) const {
         if (!store.alive(id)) return std::nullopt;
         const auto* def = catalog.def(store.typeAt(id.index));
         if (!def) return std::nullopt;
         for (std::size_t wi = 0; wi < def->weapons.size(); ++wi) {
             const auto& weapon = def->weapons[wi];
-            if (def->name+":"+weapon.label != key || !weapon.visualMuzzleOffset) continue;
+            if (!weapon.visualMuzzleOffset) continue;
+            if (weaponIndex >= 0 ? static_cast<int>(wi) != weaponIndex
+                                 : def->name + ":" + weapon.label != key) continue;
             const bool second = muzzleIndex == 1 && weapon.visualMuzzle2Offset.has_value();
             std::array<float,3> local =
                 second ? *weapon.visualMuzzle2Offset : *weapon.visualMuzzleOffset;
@@ -270,7 +273,8 @@ struct UnitScene {
             return event;
         }
         for (std::size_t wi = 0; wi < def->weapons.size(); ++wi) {
-            if (def->name + ":" + def->weapons[wi].label != event.visualId) {
+            if (event.visualWeaponIndex >= 0 ? static_cast<int>(wi) != event.visualWeaponIndex
+                                             : def->name + ":" + def->weapons[wi].label != event.visualId) {
                 continue;
             }
             // The mounted weapon's launch already wrote the POSED muzzle into
@@ -278,7 +282,8 @@ struct UnitScene {
             // and all. Re-posing here would only approximate it back. A fixed
             // weapon's `at2` is still the hull, so pose its offset the old way.
             if (!(mount.present && mount.weapon == wi)) {
-                if (const auto position = weaponMuzzle(event.unit, event.visualId))
+                if (const auto position = weaponMuzzle(event.unit, event.visualId,
+                        event.visualMuzzleIndex, nullptr, static_cast<int>(wi)))
                     for (std::size_t axis=0; axis<3; ++axis)
                         event.at2[axis] = rm::sim::fxFromFloat((*position)[axis]);
             }
@@ -293,13 +298,14 @@ struct UnitScene {
     /// gone, the weapon is unknown, or no muzzle resolved: the trail keeps the
     /// sim's own visual origin then.
     [[nodiscard]] std::optional<std::array<float,3>> trailOrigin(
-        rm::sim::UnitId id, std::string_view projectileKey) const {
+        rm::sim::UnitId id, std::string_view projectileKey, int weaponIndex = -1) const {
         if (!store.alive(id)) return std::nullopt;
         const auto* def = catalog.def(store.typeAt(id.index));
         if (!def) return std::nullopt;
         const auto& mount = catalog.turretMount(store.typeAt(id.index));
         for (std::size_t wi = 0; wi < def->weapons.size(); ++wi) {
             const auto& weapon = def->weapons[wi];
+            if (weaponIndex >= 0 && static_cast<int>(wi) != weaponIndex) continue;
             if (weapon.projectileId == projectileKey && weapon.visualMuzzleOffset) {
                 // A mounted weapon's shot already carries its launch point as
                 // `visualOrigin` — the EXACT posed muzzle, dual barrel and all,
@@ -308,7 +314,7 @@ struct UnitScene {
                 if (mount.present && mount.weapon == wi) {
                     return std::nullopt;
                 }
-                return weaponMuzzle(id, def->name + ":" + weapon.label);
+                return weaponMuzzle(id, {}, 0, nullptr, static_cast<int>(wi));
             }
         }
         return std::nullopt;
@@ -333,7 +339,8 @@ struct UnitScene {
             if (emitter.target.generation != 0) {
                 followTarget(emitter.target, emitter.position);
             } else if (!emitter.weapon.empty()) {
-                if (const auto muzzle = weaponMuzzle(emitter.owner, emitter.weapon, emitter.muzzleIndex))
+                if (const auto muzzle = weaponMuzzle(emitter.owner, emitter.weapon,
+                        emitter.muzzleIndex, nullptr, emitter.weaponIndex))
                     emitter.position = *muzzle;
             }
         }
@@ -343,7 +350,8 @@ struct UnitScene {
             return beam.owner.generation != 0 && !store.alive(beam.owner);
         });
         for (auto& beam : combatEffectState.beams) {
-            if (const auto muzzle = weaponMuzzle(beam.owner, beam.weapon)) beam.from = *muzzle;
+            if (const auto muzzle = weaponMuzzle(beam.owner, beam.weapon, beam.muzzleIndex,
+                                                 nullptr, beam.weaponIndex)) beam.from = *muzzle;
             followTarget(beam.target, beam.to);
         }
     }
@@ -556,11 +564,24 @@ struct UnitScene {
     /// deploy animations. Absent means match start — pre-placed units unfold as
     /// the match opens. Erased with the slot, like every other per-slot map.
     std::unordered_map<rm::UnitIndex, rm::TickIndex> deployedTick;
-    /// The tick each slot's rack last fired, for the authored `AnimationReload`
-    /// clip (`defaultweapons.lua:202-210` `PlayFxRackSalvoReloadSequence`).
-    /// Stamped by WeaponFired in advanceMatch when the batch carries the clip;
-    /// gather stamps the clip's one-shot phase from it. Erased with the slot.
-    std::unordered_map<rm::UnitIndex, rm::TickIndex> reloadTick;
+    struct RackReload {
+        TickIndex tick;
+        float seconds;
+    };
+    std::unordered_map<UnitIndex, RackReload> rackReloads;
+
+    /// Only weapons with timed charge effects need a clock. The sim's actual
+    /// cooldown, including burst gaps and rate modifiers, drives both edges.
+    struct PendingCharge {
+        sim::UnitId owner;
+        sim::UnitId target;
+        TickIndex fired;
+        TickCount muzzleLead;
+        TickCount rackLead;
+        bool muzzleShown = false;
+        bool rackShown = false;
+    };
+    std::map<std::pair<UnitIndex, std::size_t>, PendingCharge> pendingCharges;
 
     /// What happened that the player should look at: own units dying under fire,
     /// big things exploding. Recorded per tick from the sim's events, drawn on
@@ -1113,7 +1134,7 @@ struct UnitScene {
         std::erase_if(deployedTick, [this](const auto& kv) {
             return !store.alive(store.idAt(kv.first));
         });
-        std::erase_if(reloadTick, [this](const auto& kv) {
+        std::erase_if(rackReloads, [this](const auto& kv) {
             return !store.alive(store.idAt(kv.first));
         });
 
@@ -1213,15 +1234,13 @@ struct UnitScene {
                     since, snapshotCurrent.tick, gAppTickRate.secondsPerTick(),
                     batches[batch].unpackAnimation->duration);
             } else if (batch < batches.size() && batches[batch].reloadAnimation != nullptr
-                && batches[batch].reloadAnimation->duration > 0.0f) {
-                // Authored rack reload: same one-shot clock from the last fire
-                // tick. Deploy wins — a unit still unfolding reloads nothing.
-                const auto reloaded = reloadTick.find(unit.id.index);
-                if (reloaded != reloadTick.end()) {
+                       && !batches[batch].animation && !batches[batch].unpackAnimation) {
+                // Only stamp the phase if the renderer baked the reload clip.
+                const auto reload = rackReloads.find(unit.id.index);
+                if (reload != rackReloads.end()) {
                     instance.animationPhase = rm::unpackPhase(
-                        reloaded->second, snapshotCurrent.tick,
-                        gAppTickRate.secondsPerTick(),
-                        batches[batch].reloadAnimation->duration);
+                        reload->second.tick, snapshotCurrent.tick,
+                        gAppTickRate.secondsPerTick(), reload->second.seconds);
                 }
             }
             drawScratch[batch].push_back(instance);
