@@ -1,6 +1,9 @@
 <!-- Generated and maintained by Claude -->
 # recoil-metal
 
+**Next implementation wave:** [M1 prioritized tickets](docs/m1-next.md) ·
+[first assessment](docs/m1-assessment.md) · [M0–M5 gates](docs/milestones-acceptance.md).
+
 **Working on FA?** Start with the [short task handoff](docs/fa-parity-orchestration.md#one-task-at-a-time)
 and [measured baseline](docs/fa-gameplay-progress.md#p0-baseline--2026-12-18).
 Use `mise exec -- make -k baseline` with a Release build and the owned content

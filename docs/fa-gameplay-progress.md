@@ -13,7 +13,8 @@ does not replace its claims, addresses, counterevidence, or confirmation gate.
 
 **Start with [one short task](fa-parity-orchestration.md#one-task-at-a-time).**
 Use this queue instead of the percentages and `/goal` prompts in the historical
-dashboard. P0 passes; the next persistence check is saving a scripted device mid-wait.
+dashboard. For playable skirmish work use the [M1 queue](m1-next.md).
+The next separate persistence check is saving a scripted device mid-wait.
 
 ### P0 baseline — 2026-12-18
 

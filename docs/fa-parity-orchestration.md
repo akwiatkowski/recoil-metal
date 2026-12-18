@@ -3,6 +3,9 @@
 
 ## One task at a time
 
+For player readiness start with [M1 ticket W1](m1-next.md), not the
+subsystem backlog below. Use the linked evidence and acceptance criteria.
+
 Read the [P0 results](fa-gameplay-progress.md#p0-baseline--2026-12-18) and
 **one** numbered task below. Stop at the historical material. Search the
 [evidence ledger](fa-exe-analysis-plan.md) by exact claim ID, not whole file.
