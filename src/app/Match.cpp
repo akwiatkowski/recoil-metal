@@ -1752,6 +1752,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
             .economies = scene.economies,
             .store = &scene.store,
             .catalog = &scene.catalog,
+            .intel = &scene.intel,
             .siloAmmo = &scene.siloAmmo,
             .siloQueue = &scene.siloQueue,
             .enhancements = &scene.enhancementWork,

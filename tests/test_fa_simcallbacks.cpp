@@ -5,11 +5,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/map/HeightField.hpp"
+#include "core/sim/Intel.hpp"
 #include "core/sim/SimCallbacks.hpp"
 #include "core/sim/Skirmish.hpp"
 
 #include "support/TestRoster.hpp"
 
+#include <algorithm>
 #include <vector>
 
 using rm::sim::Army;
@@ -25,6 +27,7 @@ namespace {
     /// moves the sender's selection through them.
 struct Channel {
     rm::test::Roster roster;
+    rm::sim::Intel intel;
     std::vector<rm::sim::SiloAmmo> siloAmmo;
     std::vector<rm::sim::EnhancementWork> enhancements;
     std::vector<rm::sim::SiloBuild> siloQueue;
@@ -40,6 +43,7 @@ struct Channel {
                                   .economies = economies,
                                   .store = &roster.store,
                                   .catalog = &roster.catalog,
+                                  .intel = &intel,
                                   .siloAmmo = &siloAmmo,
                                   .siloQueue = &siloQueue,
                                   .enhancements = &enhancements,
@@ -294,6 +298,90 @@ TEST_CASE("C-346: both split paths reuse unused alliance slots", "[sim][alliance
         CHECK(separate != channel.armies[3].alliance);
         CHECK(static_cast<std::size_t>(separate) < channel.armies.size());
     }
+}
+
+TEST_CASE("C-276/C-346: a same-tick alliance swap cannot exchange private intel",
+          "[sim][fa-intel][alliance-privacy]") {
+    using rm::sim::Fx;
+    using rm::sim::IntelKind;
+    Channel channel;
+    auto& intel = channel.intel;
+    auto& roster = channel.roster;
+    auto scout = tankDef();
+    scout.visionRadiusElmos = 64;
+    scout.radarRadiusElmos = 256;
+    const auto watcher = roster.addType(scout);
+    const auto left = roster.add(watcher, 100, 100, 0, 100);
+    const auto right = roster.add(watcher, 800, 100, 1, 100);
+    const auto victim = roster.add(roster.addType(tankDef()), 300, 100, 2, 100);
+    (void)roster.add(watcher, 100, 100, 3, 100);
+    const Fx x = Fx::fromInt(100);
+    const Fx far = Fx::fromInt(800);
+    intel.configure(4, Fx::fromInt(1024), Fx::fromInt(1024),
+                    rm::sim::VisionStyle::ForgedAlliance);
+    intel.update(roster.store, roster.catalog, channel.armies, nullptr);
+    roster.store.kill(victim);
+    intel.update(roster.store, roster.catalog, channel.armies, nullptr);
+    REQUIRE(intel.retainedRadarContacts(0).size() == 1);
+    REQUIRE(intel.retainedRadarContacts(3).size() == 1);
+    intel.setFogOfWar(0, false);
+
+    REQUIRE(channel.call("DiplomacyHandler", {.from = 0, .to = 1, .action = "offer"}));
+    SECTION("BreakAlliance immediately after loading") {
+        intel.restore(intel.snapshot());
+        REQUIRE(channel.call("DiplomacyHandler", {.from = 1, .to = 0, .action = "accept"}));
+        REQUIRE(channel.call("BreakAlliance", {.from = 1, .to = 0}));
+    }
+    SECTION("DiplomacyHandler break before the next intel pass") {
+        REQUIRE(channel.call("DiplomacyHandler", {.from = 1, .to = 0, .action = "accept"}));
+        REQUIRE(channel.call("DiplomacyHandler", {.from = 0, .to = 1, .action = "break"}));
+    }
+    REQUIRE(channel.armies[0].alliance == 1);
+    REQUIRE(channel.armies[1].alliance == 0);
+    // Command dispatch can read the previous tick's grids before update.
+    CHECK_FALSE(intel.sees(0, IntelKind::Vision, x, x));
+    CHECK_FALSE(intel.sees(1, IntelKind::Vision, far, x));
+    CHECK(intel.retainedRadarContacts(0).empty());
+
+    intel.update(roster.store, roster.catalog, channel.armies, nullptr,
+                 channel.rate, {}, &channel.events);
+    CHECK(intel.fogOfWar(0));
+    CHECK_FALSE(intel.hasSeenEver(0, left));
+    CHECK_FALSE(intel.hasSeenEver(1, right));
+    CHECK_FALSE(intel.explored(0, x, x));
+    CHECK_FALSE(intel.explored(1, far, x));
+    CHECK(intel.sees(0, IntelKind::Vision, far, x));
+    CHECK(intel.sees(1, IntelKind::Vision, x, x));
+    CHECK(intel.retainedRadarContacts(0).empty());
+    REQUIRE(intel.retainedRadarContacts(3).size() == 1);
+    CHECK(intel.retainedRadarContacts(3).front().unit == victim);
+    CHECK(std::ranges::none_of(channel.events.all(), [left](const auto& event) {
+        return event.kind == EventKind::IntelChanged && event.army == 1 && event.unit == left;
+    }));
+}
+
+TEST_CASE("C-281: an original ally keeps history when its teammate leaves the merged team",
+          "[sim][fa-intel][alliance-privacy]") {
+    Channel channel;
+    channel.armies[3].alliance = 1;
+    auto scout = tankDef();
+    scout.visionRadiusElmos = 64;
+    auto& roster = channel.roster;
+    const auto observer = roster.add(roster.addType(scout), 100, 100, 1, 100);
+    auto& intel = channel.intel;
+    const auto side = rm::sim::Fx::fromInt(512);
+    const auto x = rm::sim::Fx::fromInt(100);
+    intel.configure(3, side, side, rm::sim::VisionStyle::ForgedAlliance);
+    intel.update(roster.store, roster.catalog, channel.armies, nullptr);
+    REQUIRE(intel.explored(1, x, x));
+
+    REQUIRE(channel.call("DiplomacyHandler", {.from = 0, .to = 1, .action = "offer"}));
+    REQUIRE(channel.call("DiplomacyHandler", {.from = 1, .to = 0, .action = "accept"}));
+    REQUIRE(channel.call("BreakAlliance", {.from = 1, .to = 0}));
+    intel.update(roster.store, roster.catalog, channel.armies, nullptr);
+    CHECK_FALSE(intel.sees(1, rm::sim::IntelKind::Vision, x, x));
+    CHECK(intel.explored(1, x, x));
+    CHECK(intel.hasSeenEver(1, observer));
 }
 
 TEST_CASE("C-346: BreakAlliance is refused under locked teams",

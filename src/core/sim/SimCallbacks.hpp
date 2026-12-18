@@ -46,6 +46,8 @@
 
 namespace rm::sim {
 
+class Intel;
+
 /// One map marker — `SimPing.lua`'s `PingMarkers[owner][id]` entry. The sim keeps it
 /// because `UpdateMarker` validates against it (a delete/move/rename of a marker that
 /// does not exist is refused, like retail's `PingMarkers[data.Owner][data.ID]` check)
@@ -150,6 +152,8 @@ struct SimCallbackContext {
     /// missing economy refuses `GiveResourcesToPlayer`.
     UnitStore* store = nullptr;
     const UnitCatalog* catalog = nullptr;
+    /// Viewer history must follow diplomacy even between two intel passes.
+    Intel* intel = nullptr;
     std::vector<SiloAmmo>* siloAmmo = nullptr;
     std::vector<SiloBuild>* siloQueue = nullptr;
     std::vector<EnhancementWork>* enhancements = nullptr;

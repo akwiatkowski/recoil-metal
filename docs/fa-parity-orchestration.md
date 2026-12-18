@@ -23,17 +23,20 @@ Direct Catch runs read the environment. The extracted unit corpus is separate
 (`~/projects/llm/input/faf/units`); a skip is not a pass. Use `make -k baseline`
 under `mise exec --` with the same `BUILD` for integration, not after every edit.
 
-1. **WP-05: gameplay host boundary.** Check which script tasks actually run
-   outside the FAF sandbox. Trace `makeMatchRunner` and `ScriptHost` before
-   extending mod activation. Filter: `[#test_script_task],[mods]` with `-#`.
-2. **WP-33: alliance splits.** Trace `SimCallbacks.cpp` fresh alliance IDs
-   against the grids allocated at setup. Test a split exceeding the initial
-   grid count and a merge/split within one tick. Filter: `[fa-intel],[fa-persist]`.
+1. **WP-44: scripted device resume.** `UnitScripts` runs the two shipped
+   device timers. Compare a save during a wait with uninterrupted destruction;
+   identify which timer state needs serialization and hashing. Do not treat
+   replay from tick zero as a save. Filter: `[unit-script],[fa-persist]`.
+2. **WP-07: lifecycle breadth.** Start with the gameplay host audit in the
+   dashboard. Select one additional shipped class and identify the first
+   unsupported base method before changing bindings. Filter:
+   `[unit-script],[script-scheduler]`.
 
 For a fix, start with a failing focused case. Rebuild and run its filter.
 Simulation changes also need `mise exec -- make test-replay BUILD="$b"`.
 The intentional `DIVERGED` on the shortened input is a **passing** negative
-control only at the omitted tick. Report files changed, commands, actual
+control only at the omitted tick with a command hash difference. For custom
+replays add `--hash-subsystems` when recording. Report files changed, commands, actual
 results, skips and the next unresolved question. Stop after your one task.
 
 ## Historical orchestration prompt — not current instructions

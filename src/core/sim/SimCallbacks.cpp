@@ -2,6 +2,7 @@
 
 #include "core/sim/Capture.hpp"
 #include "core/sim/CommandInternal.hpp"
+#include "core/sim/Intel.hpp"
 
 #include <algorithm>
 
@@ -28,35 +29,43 @@ namespace {
     return !named.defeated && !named.civilian;
 }
 
+void joinAlliance(const SimCallbackContext& context, std::size_t army, int alliance) {
+    if (context.intel != nullptr) {
+        context.intel->armyLeavingAlliance(context.armies, army);
+    }
+    context.armies[army].alliance = alliance;
+}
+
 /// `SetAlliance(a, b, 'Ally')` — retail merges TEAMS, not armies: everyone sharing
 /// `to`'s alliance joins `from`'s. The surviving index is `from`'s, matching
 /// `DiplomacyHandler`'s `SetAlliance(action.To, action.From, 'Ally')` where the
 /// offerer's side absorbs the accepter's.
-void mergeAlliance(std::vector<Army>& armies, int from, int to) noexcept {
-    const int into = armies[static_cast<std::size_t>(from)].alliance;
-    const int outOf = armies[static_cast<std::size_t>(to)].alliance;
+void mergeAlliance(const SimCallbackContext& context, int from, int to) {
+    const int into = context.armies[static_cast<std::size_t>(from)].alliance;
+    const int outOf = context.armies[static_cast<std::size_t>(to)].alliance;
     if (into == outOf) {
         return;
     }
-    for (Army& army : armies) {
-        if (army.alliance == outOf) {
-            army.alliance = into;
+    for (std::size_t i = 0; i < context.armies.size(); ++i) {
+        if (context.armies[i].alliance == outOf) {
+            joinAlliance(context, i, into);
         }
     }
 }
 
 /// Two armies share a slot before a split, so the first free alliance
 /// index is always below the army count, even after repeated mergers.
-bool breakOff(std::vector<Army>& armies, int leaving, int other) noexcept {
-    Army& departing = armies[static_cast<std::size_t>(leaving)];
-    if (leaving == other || departing.alliance != armies[static_cast<std::size_t>(other)].alliance) {
+bool breakOff(const SimCallbackContext& context, int leaving, int other) {
+    const auto& armies = context.armies;
+    const auto departing = static_cast<std::size_t>(leaving);
+    if (leaving == other || armies[departing].alliance != armies[static_cast<std::size_t>(other)].alliance) {
         return false;
     }
     int vacant = 0;
     while (std::ranges::find(armies, vacant, &Army::alliance) != armies.end()) {
         ++vacant;
     }
-    departing.alliance = vacant;
+    joinAlliance(context, departing, vacant);
     return true;
 }
 
@@ -167,7 +176,7 @@ bool diplomacyHandler(const SimCallbackContext& context, const SimCallbackArgs& 
             return false;
         }
         context.state.diplomacyOffers.erase({args.to, args.from});
-        mergeAlliance(context.armies, args.from, args.to);
+        mergeAlliance(context, args.from, args.to);
         return true;
     }
     if (args.action == "reject") {
@@ -176,7 +185,7 @@ bool diplomacyHandler(const SimCallbackContext& context, const SimCallbackArgs& 
     if (args.action == "break") {
         // `IsAlly(action.To, action.From)` then `SetAlliance(…, 'Enemy')`: the
         // army named `to` leaves the alliance it shared with `from`.
-        return breakOff(context.armies, args.to, args.from);
+        return breakOff(context, args.to, args.from);
     }
     if (args.action == "never") {
         context.state.diplomacyIgnored.insert(offered);
@@ -194,7 +203,7 @@ bool breakAlliance(const SimCallbackContext& context, const SimCallbackArgs& arg
     if (!okayToMessWith(context, args.from) || !okayToMessWith(context, args.to)) {
         return false;
     }
-    return breakOff(context.armies, args.from, args.to);
+    return breakOff(context, args.from, args.to);
 }
 
 /// `SimPing.SpawnPing` (`SimPing.lua:19`): a timed ping mesh, or a persistent

@@ -305,6 +305,10 @@ public:
 
     [[nodiscard]] VisionStyle style() const noexcept { return style_; }
 
+    /// Call before diplomacy moves an army. The last original viewer leaving
+    /// retires its intel immediately, even if the slot is reused this tick.
+    void armyLeavingAlliance(std::span<const Army> armies, std::size_t leaving);
+
     /// Brings every unit's contribution up to date. Call after movement and before
     /// anything reads visibility.
     ///
@@ -544,6 +548,7 @@ public:
         placements_.clear();
         emitters_.clear();
         hiddenEmitters_.clear();
+        originalViewers_.clear();
         // `C-282`: the restored match's listeners already saw these transitions —
         // the first `update` rebuilds `recon_` without emitting.
         for (auto& records : recon_) {
@@ -652,6 +657,11 @@ private:
     Fx depthElmos_{};
 
     void withdraw(UnitIndex slot);
+    void clearViewerHistory(std::size_t alliance);
+
+    /// Previous intel pass's alliance per army, captured only on the first
+    /// diplomacy change. Newcomers cannot keep the old viewer's history alive.
+    std::vector<int> originalViewers_;
 
 
     /// Marks `squares` — indices into `grids_[alliance * kIntelKindCount +

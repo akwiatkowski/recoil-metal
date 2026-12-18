@@ -554,6 +554,40 @@ bool Intel::intelActive(const UnitStore& store, UnitIndex slot,
     return false;
 }
 
+void Intel::armyLeavingAlliance(std::span<const Army> armies, std::size_t leaving) {
+    if (!active()) {
+        return;
+    }
+    if (originalViewers_.empty()) {
+        originalViewers_.reserve(armies.size());
+        for (const Army& army : armies) {
+            originalViewers_.push_back(army.alliance);
+        }
+    }
+    const int alliance = std::exchange(originalViewers_[leaving], kNoArmy);
+    if (alliance < 0 || static_cast<std::size_t>(alliance) >= alliances()
+        || std::ranges::find(originalViewers_, alliance) != originalViewers_.end()) {
+        return;
+    }
+
+    // Commands read the grids before the next intel pass. Withdraw the
+    // recorded stamps now, including ones restored from a save.
+    for (UnitIndex slot = 0; slot < placements_.size(); ++slot) {
+        if (placements_[slot].alliance == alliance) {
+            withdraw(slot);
+        }
+    }
+    clearViewerHistory(static_cast<std::size_t>(alliance));
+}
+
+void Intel::clearViewerHistory(std::size_t alliance) {
+    retainedRadarContacts_[alliance].clear();
+    std::ranges::fill(seenEver_[alliance], UnitId{});
+    std::ranges::fill(recon_[alliance], ReconRecord{});
+    std::ranges::fill(explored_[alliance], std::uint8_t{0});
+    fogOfWar_[alliance] = 1;
+}
+
 void Intel::withdraw(UnitIndex slot) {
     Placement& placement = placements_[slot];
     if (placement.square == IntelGrid::kNoSquare) {
@@ -624,6 +658,8 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
     if (!active()) {
         return;
     }
+
+    originalViewers_.clear();
 
     // Splits use the first free slot below the army count. Grow before
     // stamping, even for an alliance that currently has no emitters.
@@ -838,11 +874,7 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
         if (std::ranges::none_of(armies, [alliance](const Army& army) {
                 return army.alliance == alliance;
             })) {
-            const auto index = static_cast<std::size_t>(alliance);
-            retainedRadarContacts_[index].clear();
-            std::ranges::fill(known, UnitId{});
-            std::ranges::fill(recon, ReconRecord{});
-            std::ranges::fill(explored_[index], std::uint8_t{0});
+            clearViewerHistory(static_cast<std::size_t>(alliance));
             continue;
         }
         for (UnitIndex slot = 0; slot < slots; ++slot) {

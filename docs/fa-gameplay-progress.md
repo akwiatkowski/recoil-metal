@@ -13,7 +13,7 @@ does not replace its claims, addresses, counterevidence, or confirmation gate.
 
 **Start with [one short task](fa-parity-orchestration.md#one-task-at-a-time).**
 Use this queue instead of the percentages and `/goal` prompts in the historical
-dashboard. P0 passes; continue `WP-05` with the gameplay host boundary.
+dashboard. P0 passes; the next persistence check is saving a scripted device mid-wait.
 
 ### P0 baseline — 2026-12-18
 
@@ -25,7 +25,7 @@ Debug intentionally skips the 5,000-unit performance check.
 |---|---|---|
 | `test-sim-guards` | PASS | Seven checks; fixed-point probe identical at all five optimization settings. |
 | `test-sanity-strict` | PASS | 568 blueprint cases, zero skips. |
-| `test-content` | PASS | 2,982 JUnit case entries including sections, zero skips or failures. |
+| `test-content` | PASS | 3,009 JUnit case entries including sections after P1, zero skips or failures. |
 | `test-replay` | PASS | Ten orders including factory roll-off, 900 matching ticks. Omitting the last order first diverges at its issue tick, 821. |
 | Extended replay | PASS | Another process replayed all 120 orders with 7,000 identical hashes. 331 shots, 32 losses, team 1 won at 608.8 s. Not a network or cross-platform test. |
 | `verify` | PASS | All 7,000 ticks matched the v7 reference. |
@@ -103,7 +103,9 @@ two-process comparison; no network code is needed for that experiment.
   outcomes, not retail's internal per-army reference representation.
 - [x] **Vacated viewer privacy.** An alliance number vacated for an intel
   update no longer passes old contacts to a new viewer after snapshot restore.
-  Same-tick swaps and out-of-range alliances remain separate cases.
+  Both split paths reuse free IDs. Grids grow for new alliances, and
+  diplomacy invalidates former viewers' coverage before same-tick reuse.
+  `[alliance-privacy]` checks swaps, restored intel and remaining allies.
 
 ### Gameplay host audit (WP-07/08)
 
