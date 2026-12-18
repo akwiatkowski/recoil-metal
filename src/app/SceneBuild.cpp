@@ -88,6 +88,70 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
     return nextTurretSpec(def, 0);
 }
 
+// Channel numbers follow the blueprint, not the mesh: a coarse LOD can
+// drop an entire barrel without shifting the slides on the remaining ones.
+static std::vector<std::uint32_t> resolveRackSlides(const rm::Model& model,
+                                                    const rm::unitdef::UnitDef& def,
+                                                    rm::SecondaryTurrets& turrets) {
+    std::vector<std::uint32_t> slides;
+    std::uint32_t channel = 0;
+    const auto boneIndex = [&](const unitdef::BoneRef& ref) {
+        if (ref.name.empty() && ref.index >= 0)
+            return static_cast<std::size_t>(ref.index);
+        const auto* bone = weaponBone(model, ref.name);
+        return bone ? static_cast<std::size_t>(bone - model.bones.data()) : model.bones.size();
+    };
+    const auto bindSlide = [&](const unitdef::BoneRef& ref) {
+        ++channel;
+        const auto bone = boneIndex(ref);
+        if (bone >= model.bones.size()) return 0U;
+        if (slides.empty()) slides.resize(model.bones.size());
+        if (!slides[bone]) slides[bone] = channel;
+        return slides[bone];
+    };
+
+    for (std::size_t wi = 0; wi < def.weapons.size(); ++wi) {
+        const auto& gun = def.weapons[wi];
+        if (gun.recoilDistanceMesh == 0 || gun.racks.empty()) continue;
+        if (turrets.rackMuzzles.size() <= wi) turrets.rackMuzzles.resize(wi + 1);
+        auto& tips = turrets.rackMuzzles[wi];
+        turrets.recoil.resize(wi + 1);
+        auto& exits = turrets.recoil[wi];
+        // Preserve the aim rig's ordering (e.g. centre, port, starboard),
+        // but bind each exit to its actual RackBones row, not its ordinal.
+        exits.resize(tips.size());
+        for (const auto& rack : gun.racks) {
+            const auto base = bindSlide(rack.bone);
+            const auto telescope = rack.telescope.present() ? bindSlide(rack.telescope) : 0U;
+            if (!base && !telescope) continue;
+            const auto spec = rm::resolveRecoilSpec(gun, 1.0f,
+                static_cast<float>(gAppTickRate.ticksPerSecond()), &rack);
+            // Some guns specify only a turret muzzle, not a MuzzleBones list.
+            const auto* marker = rack.muzzles.empty() ? weaponBone(model, gun.muzzleBone) : nullptr;
+            const auto count = marker ? 1U : rack.muzzles.size();
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto tip = marker ? static_cast<std::size_t>(marker - model.bones.data())
+                                        : boneIndex(rack.muzzles[i]);
+                if (tip >= model.bones.size()) continue;
+                const auto found = std::ranges::find(tips, tip);
+                const auto index = static_cast<std::size_t>(found - tips.begin());
+                if (found == tips.end()) {
+                    tips.push_back(tip);
+                    exits.emplace_back();
+                }
+                exits[index] = {base, telescope, i, spec};
+            }
+        }
+        // The sim's dual phase always names the right/primary arm first.
+        if (gun.turretDualManipulators && tips.size() == 2
+            && weaponBone(model, gun.muzzleBone) == &model.bones[tips[1]]) {
+            std::swap(tips[0], tips[1]);
+            std::swap(exits[0], exits[1]);
+        }
+    }
+    return slides;
+}
+
 static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
                                                    const rm::unitdef::UnitDef& def,
                                                    TurretRig& primary) {
@@ -100,7 +164,9 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
     };
     recordExits(primary.rig, primary.weapon);
     const bool primaryJoints = primary.rig.independentArm || !primary.rig.linkedPitches.empty();
-    if (!spec && !primaryJoints) return result;
+    if (!spec && !primaryJoints && std::ranges::none_of(def.weapons, [](const auto& gun) {
+            return gun.recoilDistanceMesh != 0 && !gun.racks.empty();
+        })) return result;
 
     // SCM lists parents first. The first marked bone is the physical joint,
     // regardless of name casing or how many weapon labels reference it.
@@ -158,7 +224,8 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
             result.mounts.push_back({w, yaw, std::move(rig)});
         }
     }
-    if (result.mounts.empty() && !primaryJoints) return result;
+    const auto slides = resolveRackSlides(model, def, result);
+    if (result.mounts.empty() && !primaryJoints && slides.empty()) return result;
 
     result.boneJoints.resize(model.bones.size());
     for (std::size_t bone = 0; bone < model.bones.size(); ++bone) {
@@ -189,6 +256,14 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
             else
                 append(axes.pitch, rm::kTurretPitchBone, rig.pitchAxis);
         }
+        if (!slides.empty() && slides[bone]) {
+            // A slide is local +Z, carried by this bone's own aim joints
+            // and by all its ancestors, including a parent rack slide.
+            const auto direction = rm::rotateByQuaternion(model.bones[bone].globalRotation,
+                                                           {0.0f, 0.0f, 1.0f});
+            result.joints.push_back({0, 0, joint, {}, direction, slides[bone]});
+            joint = static_cast<std::uint32_t>(result.joints.size());
+        }
     }
     return result;
 }
@@ -200,7 +275,9 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
     }
     const auto spec = turretSpecFor(*def);
     if (!spec) {
-        return {};
+        TurretRig fixed;
+        fixed.secondaryTurrets = resolveSecondaryTurrets(model, *def, fixed);
+        return fixed;
     }
     TurretRig turret{.rig = rm::resolveTurretAim(model, spec->first), .weapon = spec->second};
     turret.secondaryTurrets = resolveSecondaryTurrets(model, *def, turret);
@@ -375,7 +452,18 @@ static rm::BuilderAimAngles interpolateAim(const UnitScene::SecondaryAim& pose, 
 }
 
 static rm::BoneTransform poseJoint(const rm::SecondaryTurrets::Joint& joint,
-                                   rm::BuilderAimAngles angles, const rm::BoneTransform& parent) {
+                                   rm::BuilderAimAngles angles, const rm::BoneTransform& parent,
+                                   const UnitScene::RackMotion* recoil) {
+    if (joint.slide) {
+        if (!recoil || joint.slide > recoil->slides.size()) return parent;
+        const auto travel = recoil->slides[joint.slide - 1].travelMesh;
+        if (travel == 0) return parent;
+        auto posed = parent;
+        const auto direction = rm::rotateByQuaternion(parent.rotation, joint.direction);
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            posed.translation[axis] += direction[axis] * travel;
+        return posed;
+    }
     // The sim's second yaw is relative to the primary traverse. On a
     // separate ring both angles turn about that ring, not the first one.
     float angle = 0.0f;
@@ -414,6 +502,7 @@ void UnitScene::gatherSecondaryTurrets(float alpha, std::span<const sim::UnitId>
             // secondary target tracker.
             const auto& instance = drawScratch[b][i];
             const auto base = palette.size();
+            const auto* recoil = rackPose(store.idAt(slot));
             for (const auto& joint : turrets.joints) {
                 rm::BuilderAimAngles angles{};
                 if (joint.weapon == batch.turretWeapon) {
@@ -424,7 +513,7 @@ void UnitScene::gatherSecondaryTurrets(float alpha, std::span<const sim::UnitId>
                 }
                 const auto parent = joint.parent ? palette[base + joint.parent - 1]
                                                  : rm::BoneTransform{};
-                palette.push_back(poseJoint(joint, angles, parent));
+                palette.push_back(poseJoint(joint, angles, parent, recoil));
             }
         }
     }
@@ -435,6 +524,7 @@ void UnitScene::poseSecondaryMuzzle(std::array<float, 3>& point, const rm::UnitB
                                     rm::BuilderAimAngles primary) const {
     const auto& turrets = batch.secondaryTurrets;
     const auto found = secondaryAim.find(id.index);
+    const auto* recoil = rackPose(id);
     for (auto index = turrets.boneJoints[bone]; index != 0;) {
         const auto& joint = turrets.joints[index - 1];
         rm::BuilderAimAngles angles{};
@@ -445,7 +535,7 @@ void UnitScene::poseSecondaryMuzzle(std::array<float, 3>& point, const rm::UnitB
             const auto& pose = found->second.byWeapon[joint.weapon];
             angles = drawn ? pose.shown : pose.current;
         }
-        const auto transform = poseJoint(joint, angles, {});
+        const auto transform = poseJoint(joint, angles, {}, recoil);
         point = rm::rotateByQuaternion(transform.rotation, point);
         for (std::size_t axis = 0; axis < 3; ++axis) point[axis] += transform.translation[axis];
         index = joint.parent;
@@ -784,6 +874,7 @@ void resolveWeaponBones(rm::unitdef::UnitDef& def, const rm::Model& model) {
         if (gun.racks.empty()) continue;
         for (auto& rack : gun.racks) {
             const auto* base = bindWeaponBone(model, rack.bone);
+            if (rack.telescope.present()) bindWeaponBone(model, rack.telescope);
             const rm::ModelBone* tip = nullptr;
             bool siblings = true;
             for (auto& exit : rack.muzzles) {

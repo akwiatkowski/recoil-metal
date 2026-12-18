@@ -73,6 +73,20 @@ static_assert(sizeof(BoneTransform) == 32,
                                                 const sca::Animation& animation,
                                                 std::span<const int> boneMap, float seconds);
 
+/// Uniformly spaced samples for the GPU. A loop closes onto its first pose;
+/// a one-shot includes the authored end pose rather than wrapping at duration.
+[[nodiscard]] std::vector<BoneTransform> bakePoses(const Model& model,
+                                                    const sca::Animation& animation,
+                                                    bool oneShot);
+
+/// Mesh-space travel of the turret mount. The walk owns its position, while
+/// aim and recoil own everything above it, including both barrels.
+using WalkOffsets = std::vector<std::array<float, 3>>;
+[[nodiscard]] WalkOffsets walkOffsets(const Model& model, const sca::Animation& animation,
+                                      std::span<const std::uint32_t> turretFlags);
+[[nodiscard]] std::array<float, 3> walkOffsetAt(const WalkOffsets& offsets,
+                                                float phase) noexcept;
+
 /// How one drawn instance is placed in the world — the fields the vertex shader reads from
 /// `UnitInstanceIn` to orient a model (`shaders/Units.hpp`), and nothing it does not.
 struct InstancePlacement {

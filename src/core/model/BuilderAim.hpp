@@ -192,8 +192,8 @@ struct RecoilSpec {
 /// `meshToElmos`, the return speed (authored or the default formula above)
 /// converted to per-tick travel fractions at `ticksPerSecond`.
 [[nodiscard]] RecoilSpec resolveRecoilSpec(const unitdef::Weapon& weapon,
-                                           float meshToElmos,
-                                           float ticksPerSecond) noexcept;
+                                           float meshToElmos, float ticksPerSecond,
+                                           const unitdef::WeaponRack* rack = nullptr) noexcept;
 
 /// A shared ring's owner sets its yaw; a second barrel still solves its own pitch.
 [[nodiscard]] BuilderAimAngles builderAimAt(const BuilderAimRig& rig,

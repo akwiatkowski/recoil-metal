@@ -112,6 +112,8 @@ struct BoneRef {
 struct WeaponRack {
     BoneRef bone;
     std::vector<BoneRef> muzzles;
+    BoneRef telescope{};
+    std::optional<float> telescopeDistanceMesh{};
 };
 
 struct Weapon {

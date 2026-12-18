@@ -173,7 +173,9 @@ static float3 applyBuilderAim(float3 point, BoneTransformIn bone, UnitInstanceIn
         if ((f & 128u) != 0u) {
             travel += inst.recoilTelescope * p.telescopeDistance;
         }
-        point += barrel * travel;
+        // Legacy slide uniforms are in elmos, but unitOrient still has to
+        // scale this mesh. The joint palette already stores mesh-space travel.
+        if (inst.scale > 0) point += barrel * (travel / inst.scale);
     }
     return point;
 }

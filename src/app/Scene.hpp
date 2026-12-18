@@ -120,12 +120,16 @@ struct UnitScene {
         if (!def) return std::nullopt;
         for (std::size_t wi = 0; wi < def->weapons.size(); ++wi) {
             const auto& weapon = def->weapons[wi];
-            if (!weapon.visualMuzzleOffset) continue;
             if (weaponIndex >= 0 ? static_cast<int>(wi) != weaponIndex
                                  : def->name + ":" + weapon.label != key) continue;
+            const auto batch = batchOf(store.typeAt(id.index));
+            const bool rack = batch < batches.size()
+                && wi < batches[batch].secondaryTurrets.rackMuzzles.size()
+                && !batches[batch].secondaryTurrets.rackMuzzles[wi].empty();
+            if (!weapon.visualMuzzleOffset && !rack) continue;
             const bool second = muzzleIndex == 1 && weapon.visualMuzzle2Offset.has_value();
             std::array<float,3> local =
-                second ? *weapon.visualMuzzle2Offset : *weapon.visualMuzzleOffset;
+                second ? *weapon.visualMuzzle2Offset : weapon.visualMuzzleOffset.value_or(std::array<float,3>{});
             // Units: the offset arrives in elmos, the rig lives in mesh units.
             // Pose in mesh space (pivots, slide travel) and convert back, or a
             // unit 5.6x off pivots its barrels around a point near its boots.
@@ -139,11 +143,10 @@ struct UnitScene {
             // slew draws where the barrel was, not where it is. Same
             // pitch-then-yaw hierarchy the shader applies, through the same
             // pivots — fixed guns skip this and keep the heading below.
-            const std::size_t batch = batchOf(store.typeAt(id.index));
             if (batch < batches.size()) {
                 const UnitBatch& drawn = batches[batch];
                 const bool primary = drawn.turretAim.exists() && drawn.turretWeapon == wi;
-                if ((primary || weapon.turreted) && drawn.model != nullptr) {
+                if ((primary || weapon.turreted || rack) && drawn.model != nullptr) {
                     const std::string& boneName =
                         second && !weapon.turretDualMuzzleBone.empty()
                             ? weapon.turretDualMuzzleBone
@@ -152,7 +155,7 @@ struct UnitScene {
                         | (second ? rm::kTurretPitch2Bone : rm::kTurretPitchBone) : 0U;
                     std::size_t muzzleBone = drawn.model->bones.size();
                     const auto& exits = drawn.secondaryTurrets.rackMuzzles;
-                    if (wi < exits.size() && !exits[wi].empty()) {
+                    if (rack) {
                         muzzleBone = exits[wi][static_cast<std::size_t>(muzzleIndex) % exits[wi].size()];
                         const auto& offset = drawn.model->bones[muzzleBone].globalOffset;
                         local = {offset[0] * scale, offset[1] * scale, offset[2] * scale};
@@ -201,49 +204,31 @@ struct UnitScene {
                     if (muzzleBone < drawn.secondaryTurrets.boneJoints.size()) {
                         poseSecondaryMuzzle(mesh, drawn, muzzleBone, id, drawnPose != nullptr, angles);
                     }
+                    // Authored racks already rode the joint palette. Legacy
+                    // instances translate on +Z before the same aim rotations.
+                    if (!rack && muzzleBone < drawn.recoilFlags.size()) {
+                        rm::RecoilSlide slide;
+                        if (drawnPose) {
+                            slide = {drawnPose->recoil, drawnPose->recoilTelescope};
+                        } else if (const auto it = recoilShown.find(id.index); it != recoilShown.end()) {
+                            slide = it->second;
+                        }
+                        const auto bits = drawn.recoilFlags[muzzleBone];
+                        if (bits & rm::kBuilderRecoilBone)
+                            mesh[2] += slide.rack * drawn.recoilDistanceElmos * inv;
+                        if (bits & rm::kBuilderTelescopeBone)
+                            mesh[2] += slide.telescope * drawn.telescopeDistanceElmos * inv;
+                    }
                     std::array<float,3> posed =
                         rm::applyBuilderAim(mesh, flags, drawn.turretAim, angles);
-                    // The slide, along the aimed barrel: the trunnion posed
-                    // identically, so their difference is the barrel. Each
-                    // channel contributes only when the muzzle's bone carries
-                    // its flag — a muzzle outside the rack subtree does not
-                    // ride the slide. The distances are SIGNED: adding the
-                    // signed travel along the barrel reproduces retail's
-                    // `SetGoal(0,0,RackRecoilDistance)`, where negative kicks
-                    // backwards and positive forwards.
-                    rm::RecoilSlide slide;
-                    if (drawnPose) {
-                        slide = {drawnPose->recoil, drawnPose->recoilTelescope};
-                    } else if (const auto slid = recoilShown.find(id.index); slid != recoilShown.end()) {
-                        slide = slid->second;
-                    }
-                    const std::uint32_t recoilBits =
-                        muzzleBone < drawn.recoilFlags.size()
-                            ? drawn.recoilFlags[muzzleBone]
-                            : 0U;
-                    const float travel =
-                        ((recoilBits & rm::kBuilderRecoilBone) != 0U
-                             ? slide.rack * drawn.recoilDistanceElmos
-                             : 0.0f)
-                        + ((recoilBits & rm::kBuilderTelescopeBone) != 0U
-                               ? slide.telescope * drawn.telescopeDistanceElmos
-                               : 0.0f);
-                    if (travel != 0.0f) {
-                        const std::array<float,3> tru = rm::applyBuilderAim(
-                            second ? drawn.turretAim.pitch2Pivot
-                                   : drawn.turretAim.pitchPivot,
-                            flags, drawn.turretAim, angles);
-                        const float dx = posed[0] - tru[0];
-                        const float dy = posed[1] - tru[1];
-                        const float dz = posed[2] - tru[2];
-                        const float len =
-                            std::sqrt(dx * dx + dy * dy + dz * dz);
-                        if (len > 1e-6f) {
-                            const float amount = travel * inv / len;
-                            posed[0] += dx * amount;
-                            posed[1] += dy * amount;
-                            posed[2] += dz * amount;
-                        }
+                    if ((flags & rm::kTurretYawBone) != 0 && !drawn.turretWalk.empty()) {
+                        const auto& state = motion[id.index];
+                        const float phase = drawnPose ? drawnPose->animationPhase : drawn.walkPhase(
+                            rm::sim::fxToFloat(state.distanceTravelledElmos),
+                            rm::sim::fxToFloat(state.speedPerTick)
+                                * static_cast<float>(gAppTickRate.ticksPerSecond()));
+                        const auto offset = rm::walkOffsetAt(drawn.turretWalk, phase);
+                        for (std::size_t axis = 0; axis < 3; ++axis) posed[axis] += offset[axis];
                     }
                     local = {posed[0] * scale, posed[1] * scale, posed[2] * scale};
                 }
@@ -271,7 +256,8 @@ struct UnitScene {
         if (batch >= batches.size()) return false;
         const auto& rig = batches[batch];
         const auto& exits = rig.secondaryTurrets.rackMuzzles;
-        return (muzzle == 1 && rig.turretAim.independentArm)
+        return (weapon == rig.turretWeapon && !rig.turretWalk.empty())
+            || (muzzle == 1 && rig.turretAim.independentArm)
             || (weapon < exits.size() && !exits[weapon].empty());
     }
 
@@ -294,9 +280,11 @@ struct UnitScene {
                                              : def->name + ":" + def->weapons[wi].label != event.visualId) {
                 continue;
             }
-            // Keep the exact fixed-point launch unless a separate ring or
-            // a physical rack exit differs from the sim's aim marker.
-            if (!(mount.present && mount.weapon == wi) || separateExit(type, wi, event.visualMuzzleIndex)) {
+            event.visualMuzzleIndex = firingExit(event.unit, wi, event.visualMuzzleIndex);
+            // A banked wing, separate ring or physical rack exit can move
+            // the visible muzzle away from the simulation's launch marker.
+            if (def->airWinged || !(mount.present && mount.weapon == wi)
+                || separateExit(type, wi, event.visualMuzzleIndex)) {
                 if (const auto position = weaponMuzzle(event.unit, event.visualId,
                         event.visualMuzzleIndex, nullptr, static_cast<int>(wi)))
                     for (std::size_t axis=0; axis<3; ++axis)
@@ -322,10 +310,10 @@ struct UnitScene {
             const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
             if (wi >= exits.size() || exits[wi].size() < 2) continue;
             const auto& gun = catalog.def(type)->weapons[wi];
-            if (!gun.rackFireTogether || gun.racks.size() != exits[wi].size()) continue;
+            const auto& rig = batches[batch].secondaryTurrets;
             const auto fired = shot.visualMuzzleIndex % exits[wi].size();
             for (std::size_t exit = 0; exit < exits[wi].size(); ++exit) {
-                if (exit == fired) continue;
+                if (exit == fired || !rig.firedExit(gun, wi, fired, exit)) continue;
                 // push_back can relocate shots; re-fetch by index for every exit.
                 auto flash = shots[i];
                 flash.visualMuzzleIndex = static_cast<std::uint8_t>(exit);
@@ -349,14 +337,16 @@ struct UnitScene {
         for (std::size_t wi = 0; wi < def->weapons.size(); ++wi) {
             const auto& weapon = def->weapons[wi];
             if (weaponIndex >= 0 && static_cast<int>(wi) != weaponIndex) continue;
-            if (weapon.projectileId == projectileKey && weapon.visualMuzzleOffset) {
+            if (weapon.projectileId == projectileKey
+                && (weapon.visualMuzzleOffset || separateExit(store.typeAt(id.index), wi, muzzleIndex))) {
                 // A mounted weapon's shot already carries its launch point as
                 // `visualOrigin` — the EXACT posed muzzle, dual barrel and all,
                 // which no re-pose here could improve on. Deferring lets the
                 // trail start there rather than guessing which barrel fired.
                 if (mount.present && mount.weapon == wi
                     && !separateExit(store.typeAt(id.index), wi, muzzleIndex)) return std::nullopt;
-                return weaponMuzzle(id, {}, muzzleIndex, nullptr, static_cast<int>(wi));
+                return weaponMuzzle(id, {}, firingExit(id, wi, static_cast<std::uint8_t>(muzzleIndex)),
+                                    nullptr, static_cast<int>(wi));
             }
         }
         return std::nullopt;
@@ -591,10 +581,38 @@ struct UnitScene {
                              std::size_t bone, sim::UnitId id, bool drawn,
                              rm::BuilderAimAngles primary) const;
 
-    /// The drawn recoil slide per slot — one `RecoilSlide` (rack + telescope
-    /// channels), each 0 at rest to 1 fully kicked. Kicked by WeaponFired in
-    /// advanceMatch, decayed there every tick at the batch's per-channel
-    /// return rates — presentation only, forgotten with the slot.
+    struct RackMotion {
+        struct Slide {
+            float travelMesh = 0;
+            float returnMeshPerTick = 0;
+        };
+        sim::UnitId id;
+        std::vector<Slide> slides;
+        // Only single-shot, non-dual guns need a persistent exit cursor.
+        std::vector<int> lastExit;
+
+        void kick(std::uint32_t channel, float travel, float fraction) {
+            if (!channel || travel == 0) return;
+            if (slides.size() < channel) slides.resize(channel);
+            slides[channel - 1] = {travel, std::abs(travel) * fraction};
+        }
+    };
+    std::unordered_map<UnitIndex, RackMotion> rackMotion;
+
+    [[nodiscard]] const RackMotion* rackPose(sim::UnitId id) const {
+        const auto it = rackMotion.find(id.index);
+        return it != rackMotion.end() && it->second.id == id ? &it->second : nullptr;
+    }
+
+    [[nodiscard]] std::uint8_t firingExit(sim::UnitId id, std::size_t weapon,
+                                          std::uint8_t muzzle) const {
+        if (muzzle != 0) return muzzle;
+        const auto* pose = rackPose(id);
+        if (!pose || weapon >= pose->lastExit.size() || pose->lastExit[weapon] < 0) return muzzle;
+        return static_cast<std::uint8_t>(pose->lastExit[weapon]);
+    }
+
+    /// Legacy single-slide batches without a resolved joint palette.
     std::unordered_map<rm::UnitIndex, rm::RecoilSlide> recoilShown;
     /// The last beam strike each slot's shooter noted, so a dwelling beam lays
     /// a trail along its tracked end (C-290 `ScorchThread`): retail lays one
@@ -1168,6 +1186,9 @@ struct UnitScene {
         // never live (generations start at 1), so `idAt` answers for a freed slot too.
         std::erase_if(builderShownAim, [this](const auto& kv) {
             return !store.alive(store.idAt(kv.first));
+        });
+        std::erase_if(rackMotion, [this](const auto& kv) {
+            return !store.alive(kv.second.id);
         });
         std::erase_if(recoilShown, [this](const auto& kv) {
             return !store.alive(store.idAt(kv.first));

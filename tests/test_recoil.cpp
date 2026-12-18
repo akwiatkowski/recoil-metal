@@ -1,10 +1,8 @@
 // Recoil slides: a barrel kicks back along its aim axis when its weapon fires,
 // then runs home at the authored return speed.
 //
-// The rig is one subtree flag per bone (the recoil bone and everything bolted to
-// it); the motion is one scalar per instance (0 at rest, 1 fully kicked) that the
-// shader multiplies by the batch's travel distance. Kick on WeaponFired, decay by
-// return speed — both caller-side, both deterministic.
+// Physical racks use the secondary joint palette. A batch without rack
+// bindings can still use the primary instance's two scalar channels.
 #include "core/model/BuilderAim.hpp"
 
 #include "app/Match.hpp"
@@ -379,6 +377,146 @@ TEST_CASE("a fired gun draws its barrel back, then runs it home", "[recoil]") {
     CHECK(kicked);
     CHECK(teleKicked);
 }
+
+TEST_CASE("recoil follows the firing exit through dual arms and linked secondary racks",
+          "[recoil][turret]") {
+    // Both weapons have the same effect label, and both list the non-aim
+    // barrel first. The secondary's telescope is the muzzle itself.
+    const auto weapons = rm::lua::parseTable(R"({
+        { Label='Gun', Turreted=true, TurretBoneYaw='Turret', TurretBonePitch='Barrel',
+          TurretBoneMuzzle='Muzzle', TurretDualManipulators=true,
+          TurretBoneDualPitch='Left', TurretBoneDualMuzzle='LeftTip',
+          RackRecoilDistance=-1, RackRecoilReturnSpeed=2.5, RackBones={
+              { RackBone='Left', MuzzleBones={'LeftTip'} },
+              { RackBone='Barrel', MuzzleBones={'Muzzle'} },
+          } },
+        { Label='Gun', Turreted=true, TurretBoneYaw='Rear', TurretBonePitch='Centre',
+          TurretBoneMuzzle='CentreTip', RackSlavedToTurret=true, RackFireTogether=true,
+          RackRecoilDistance=-1, RackRecoilReturnSpeed=5, RackBones={
+              { RackBone='Port', MuzzleBones={'PortTip'}, TelescopeBone='PortTip',
+                TelescopeRecoilDistance=-2 },
+              { RackBone='Centre', MuzzleBones={'CentreTip'}, TelescopeBone='CentreTip',
+                TelescopeRecoilDistance=0 },
+          } },
+    })");
+    REQUIRE(weapons);
+    rm::app::UnitScene scene;
+    scene.armies = rm::sim::freeForAll(2);
+    scene.players = rm::sim::onePlayerPerArmy(2, 0);
+    scene.economies.resize(2);
+    auto& tank = scene.definitions.emplace_back();
+    tank.name = "twin";
+    tank.health = rm::test::mag(100);
+    tank.meshToElmos = 2;
+    tank.weapons = rm::unitdef::weaponsFrom(*weapons);
+    auto model = gunModel();
+    model.bones.insert(model.bones.end(), {
+        {.name="Left", .parent=1, .globalOffset={-1, 1, 0}},
+        {.name="LeftTip", .parent=6, .globalOffset={-1, 1, 3}},
+        {.name="Rear", .parent=0, .globalOffset={0, 1, 0}},
+        {.name="Centre", .parent=8, .globalOffset={0, 1, 0}},
+        {.name="CentreTip", .parent=9, .globalOffset={0, 1, 5}},
+        {.name="Port", .parent=8, .globalOffset={-1, 1, 0}},
+        {.name="PortTip", .parent=11, .globalOffset={-1, 1, 5}},
+    });
+    rm::app::resolveWeaponBones(tank, model);
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank, rm::app::gAppTickRate);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), tank.meshToElmos);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    auto& batch = scene.batches.emplace_back(rm::UnitBatch{
+        .model=&model, .turretAim=std::move(rig.rig), .turretWeapon=rig.weapon,
+        .secondaryTurrets=std::move(rig.secondaryTurrets),
+        .recoilFlags=std::move(rig.recoilFlags), .recoilDistanceElmos=rig.recoilDistanceElmos});
+    scene.setBatchForType(type, 0);
+    rm::app::publishTurretMount(scene, type, tank.meshToElmos);
+    const auto shooter = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(tank.health)});
+    rm::HeightField field;
+    field.squaresX = field.squaresZ = 32;
+    field.raw.resize(field.sampleCount());
+    rm::app::PassabilitySet passability{field, false, 0.0f};
+    rm::vfs::Vfs content;
+    auto runner = rm::app::makeMatchRunner(scene, field, passability, content, {}, {});
+    runner.scripts.clear();
+    const auto fire = [&](int tick, int weapon, std::uint8_t muzzle) {
+        const rm::sim::Event shot{.kind=rm::sim::EventKind::WeaponFired, .unit=shooter,
+            .visualId="twin:Gun", .visualWeaponIndex=weapon, .visualMuzzleIndex=muzzle};
+        scene.events.beginFrame(static_cast<rm::TickIndex>(tick));
+        scene.events.emit(shot);
+        (void)rm::app::advanceMatch(runner, tick, 0.0f);
+        return scene.combatVisualEvent(shot);
+    };
+    const auto tipZ = [&](int weapon, int muzzle) {
+        return scene.weaponMuzzle(shooter, {}, muzzle, nullptr, weapon).value()[2];
+    };
+    const float dt = rm::app::gAppTickRate.secondsPerTick();
+
+    SECTION("alternating arms return independently while the other arm fires") {
+        const auto left = fire(1, 0, 1);
+        CHECK(rm::sim::fxToFloat(left.at2[2]) == Approx(4));
+        CHECK(tipZ(0, 0) == Approx(6));
+        CHECK(tipZ(1, 0) == Approx(10));
+        fire(2, 0, 0);
+        CHECK(tipZ(0, 0) == Approx(4));
+        CHECK(tipZ(0, 1) == Approx(4 + 5 * dt));
+        scene.gatherForDrawing(1.0f);
+        const auto& pose = batch.instances.front();
+        const auto leftTip = scene.weaponMuzzle(shooter, {}, 1, &pose, 0).value();
+        CHECK(leftTip[2] == Approx(tipZ(0, 1)));
+    }
+
+    SECTION("linked tips ride their own tilted rack and telescope, not the primary") {
+        fire(1, 1, 0);
+        CHECK(tipZ(0, 0) == Approx(6));
+        CHECK(tipZ(1, 0) == Approx(8));
+        CHECK(tipZ(1, 1) == Approx(4));
+        auto& rear = scene.secondaryAim.at(shooter.index).byWeapon.at(1);
+        rear.current.yaw = rm::sim::radiansFromBrad(rm::sim::kBradQuarterTurn);
+        scene.gatherForDrawing(1.0f);
+        std::vector<rm::sim::Event> shots{scene.combatVisualEvent({
+            .kind=rm::sim::EventKind::WeaponFired, .unit=shooter, .visualWeaponIndex=1})};
+        scene.appendLinkedFlashes(shots);
+        REQUIRE(shots.size() == 2);
+        CHECK(rm::sim::fxToFloat(shots[0].at2[0]) == Approx(8));
+        CHECK(rm::sim::fxToFloat(shots[1].at2[0]) == Approx(4));
+        const auto joint = batch.secondaryTurrets.boneJoints.at(12);
+        const auto& posed = batch.secondaryPoses.at(joint - 1);
+        const auto vertex = rm::rotateByQuaternion(posed.rotation, model.bones[12].globalOffset);
+        const auto tip = scene.weaponMuzzle(shooter, {}, 1, &batch.instances.front(), 1).value();
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            CHECK(tip[axis] == Approx(2 * (vertex[axis] + posed.translation[axis])).margin(1e-5));
+        rear.current.yaw = 0;
+        (void)rm::app::advanceMatch(runner, 2, 0.0f);
+        CHECK(tipZ(1, 0) == Approx(8 + 10 * dt));
+        CHECK(tipZ(1, 1) == Approx(4 + 20 * dt));
+    }
+
+    SECTION("one notification for a simultaneous volley kicks and flashes both arms") {
+        tank.weapons[0].burstSize = 2;
+        std::vector<rm::sim::Event> shots{fire(1, 0, 1)};
+        scene.appendLinkedFlashes(shots);
+        REQUIRE(shots.size() == 2);
+        CHECK(shots[0].at2[0] != shots[1].at2[0]);
+        for (const auto& shot : shots) CHECK(rm::sim::fxToFloat(shot.at2[2]) == Approx(4));
+        CHECK(tipZ(1, 0) == Approx(10));
+    }
+
+    SECTION("unlinked single shots cycle and a recycled slot starts at rest") {
+        tank.weapons[1].rackFireTogether = false;
+        fire(1, 1, 0);
+        CHECK(tipZ(1, 0) == Approx(8));
+        CHECK(tipZ(1, 1) == Approx(10));
+        const auto port = fire(2, 1, 0);
+        CHECK(port.visualMuzzleIndex == 1);
+        CHECK(rm::sim::fxToFloat(port.at2[2]) == Approx(4));
+        CHECK(tipZ(1, 0) == Approx(8 + 10 * dt));
+        scene.store.kill(shooter);
+        const auto next = scene.store.spawn({.type=type});
+        REQUIRE(next.index == shooter.index);
+        CHECK(scene.weaponMuzzle(next, {}, 1, nullptr, 1).value()[2] == Approx(10));
+    }
+}
+
 TEST_CASE("a fired rack plays its authored reload clip", "[recoil]") {
     // `defaultweapons.lua:202-210` (`PlayFxRackSalvoReloadSequence`): a weapon
     // whose blueprint names `AnimationReload` plays that clip on the unit's

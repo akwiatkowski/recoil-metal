@@ -1602,14 +1602,15 @@ void noteWeaponFired(UnitScene& scene, const sim::Event& event, TickIndex tick) 
     const auto slot = event.unit.index;
     const auto type = scene.store.typeAt(slot);
     const auto* def = scene.catalog.def(type);
-    const std::string_view key = event.visualId;
-    if (!def || !key.starts_with(def->name) || key.size() <= def->name.size()
-        || key[def->name.size()] != ':') return;
+    if (!def) return;
     // Several racks can share one Lua effect label. Only use the label
     // to identify the rack for events that do not name a weapon index.
-    const auto label = key.substr(def->name.size() + 1);
     auto index = static_cast<std::size_t>(event.visualWeaponIndex);
     if (event.visualWeaponIndex < 0) {
+        const std::string_view key = event.visualId;
+        if (!key.starts_with(def->name) || key.size() <= def->name.size()
+            || key[def->name.size()] != ':') return;
+        const auto label = key.substr(def->name.size() + 1);
         const auto found = std::ranges::find(def->weapons, label, &unitdef::Weapon::label);
         index = static_cast<std::size_t>(found - def->weapons.begin());
     }
@@ -1621,7 +1622,30 @@ void noteWeaponFired(UnitScene& scene, const sim::Event& event, TickIndex tick) 
     const auto batch = scene.batchOf(type);
     if (batch < scene.batches.size()) {
         const auto& rig = scene.batches[batch];
-        if (index == rig.turretWeapon && rig.recoilDistanceElmos != 0.0f) {
+        const auto& turrets = rig.secondaryTurrets;
+        if (index < turrets.recoil.size() && !turrets.recoil[index].empty()) {
+            const auto& exits = turrets.recoil[index];
+            auto& motion = scene.rackMotion[slot];
+            if (motion.id != event.unit) motion = {.id = event.unit};
+            std::size_t fired = event.visualMuzzleIndex;
+            // A plain trigger pull carries ordinal zero each time. Cycle its
+            // physical exits here; dual phases and burst ordinals come from sim.
+            const auto& mount = scene.catalog.turretMount(type);
+            if (exits.size() > 1 && !gun->rackFireTogether && gun->burstSize == 1
+                && !(mount.present && mount.weapon == index && mount.dual)) {
+                if (motion.lastExit.size() <= index) motion.lastExit.resize(index + 1, -1);
+                auto& previous = motion.lastExit[index];
+                if (!fired) fired = static_cast<std::size_t>(previous + 1) % exits.size();
+                previous = static_cast<int>(fired);
+            }
+            for (std::size_t i = 0; i < exits.size(); ++i) {
+                if (!turrets.firedExit(*gun, index, fired, i)) continue;
+                const auto& exit = exits[i];
+                motion.kick(exit.rack, exit.spec.rackDistanceElmos, exit.spec.rackReturnPerTick);
+                motion.kick(exit.telescope, exit.spec.telescopeDistanceElmos,
+                            exit.spec.telescopeReturnPerTick);
+            }
+        } else if (index == rig.turretWeapon && rig.recoilDistanceElmos != 0.0f) {
             auto& slide = scene.recoilShown[slot];
             slide.rack = 1.0f;
             if (rig.telescopeDistanceElmos != 0.0f) slide.telescope = 1.0f;
@@ -1656,7 +1680,7 @@ void noteWeaponFired(UnitScene& scene, const sim::Event& event, TickIndex tick) 
             {sim::fxToFloat(shot.at2[0]), sim::fxToFloat(shot.at2[1]), sim::fxToFloat(shot.at2[2])},
             {sim::fxToFloat(event.visualDirection[0]), sim::fxToFloat(event.visualDirection[1]),
              sim::fxToFloat(event.visualDirection[2])},
-            event.visualMuzzleIndex, startMuzzle, startRack, static_cast<int>(index)});
+            shot.visualMuzzleIndex, startMuzzle, startRack, static_cast<int>(index)});
     }
 
     const TickCount muzzleDelay = gun->muzzleChargeDelaySeconds > 0.0f
@@ -1947,6 +1971,23 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     // Each channel decays at its own fraction of travel — the two retail
     // sliders share a SPEED, so the longer travel takes proportionally longer.
     // Entries that arrive at rest leave, rather than riding the map as zeroes.
+    for (auto it = scene.rackMotion.begin(); it != scene.rackMotion.end();) {
+        auto& motion = it->second;
+        if (!scene.store.alive(motion.id)) {
+            it = scene.rackMotion.erase(it);
+            continue;
+        }
+        bool moving = false;
+        for (auto& slide : motion.slides) {
+            if (slide.travelMesh == 0) continue;
+            slide.travelMesh = std::copysign(
+                rm::stepRecoil(std::abs(slide.travelMesh), slide.returnMeshPerTick), slide.travelMesh);
+            moving |= slide.travelMesh != 0;
+        }
+        if (!moving) motion.slides.clear();
+        if (!moving && motion.lastExit.empty()) it = scene.rackMotion.erase(it);
+        else ++it;
+    }
     for (auto it = scene.recoilShown.begin(); it != scene.recoilShown.end();) {
         const rm::UnitTypeIndex type = scene.store.typeAt(it->first);
         const std::size_t batch = scene.batchOf(type);
@@ -1977,6 +2018,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
             scene.deployedTick.erase(event.unit.index);
             scene.rackReloads.erase(event.unit.index);
             scene.recoilShown.erase(event.unit.index);
+            scene.rackMotion.erase(event.unit.index);
             scene.rallyPoints.erase(event.unit.index);
             // The victim's type is still in its slot: `types_` is written only at spawn
             // and a corpse's slot is recycled by a LATER spawn, all of which happen in

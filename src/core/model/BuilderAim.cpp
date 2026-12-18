@@ -513,7 +513,7 @@ float stepRecoil(float amount, float returnPerStep) noexcept {
 }
 
 RecoilSpec resolveRecoilSpec(const unitdef::Weapon& weapon, float meshToElmos,
-                             float ticksPerSecond) noexcept {
+                             float ticksPerSecond, const unitdef::WeaponRack* rack) noexcept {
     RecoilSpec spec;
     // The authored distance is SIGNED — negative is backwards along the rack,
     // positive forwards (UEL0203's +0.1) — so the elmos figure keeps the sign
@@ -525,10 +525,9 @@ RecoilSpec resolveRecoilSpec(const unitdef::Weapon& weapon, float meshToElmos,
     // `TelescopeRecoilDistance or RackRecoilDistance` (defaultweapons.lua:283):
     // absent falls back to the rack distance; an authored value — even zero —
     // stands. No telescope bone, no channel at all.
-    const float telescopeMesh =
-        weapon.telescopeBone.empty()
-            ? 0.0f
-            : weapon.telescopeDistanceMesh.value_or(weapon.recoilDistanceMesh);
+    const bool telescope = rack ? rack->telescope.present() : !weapon.telescopeBone.empty();
+    const auto distance = rack ? rack->telescopeDistanceMesh : weapon.telescopeDistanceMesh;
+    const float telescopeMesh = telescope ? distance.value_or(weapon.recoilDistanceMesh) : 0.0f;
     spec.telescopeDistanceElmos = telescopeMesh * meshToElmos;
     const float telescopeTravelMesh = std::abs(telescopeMesh);
     if (rackTravelMesh <= 0.0f) {

@@ -359,6 +359,9 @@ std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSour
             for (const auto& row : racks->items) {
                 auto& parsed = weapon.racks.emplace_back();
                 parsed.bone = BoneRef::from(row.find("RackBone"));
+                parsed.telescope = BoneRef::from(row.find("TelescopeBone"));
+                if (const auto distance = row.numberAt("TelescopeRecoilDistance"))
+                    parsed.telescopeDistanceMesh = static_cast<float>(*distance);
                 if (const auto* exits = row.find("MuzzleBones")) {
                     parsed.muzzles.reserve(exits->items.size());
                     for (const auto& exit : exits->items)
@@ -374,15 +377,8 @@ std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSour
                 hidden != nullptr && hidden->boolean) {
                 weapon.hideMuzzle = true;
             }
-            weapon.telescopeBone = std::string{rack.stringAt("TelescopeBone").value_or("")};
-            // Presence, not the value: `TelescopeRecoilDistance or RackRecoilDistance`
-            // in Lua falls back only when the field is ABSENT — an authored zero
-            // is truthy and would mean "the telescope does not slide".
-            if (const lua::Value* distance = rack.find("TelescopeRecoilDistance");
-                distance != nullptr) {
-                weapon.telescopeDistanceMesh =
-                    static_cast<float>(distance->asNumber().value_or(0.0));
-            }
+            weapon.telescopeBone = first.telescope.name;
+            weapon.telescopeDistanceMesh = first.telescopeDistanceMesh;
         }
         // Weapon-level like `RackBones`' sibling fields (`XSS0302`): the distance the
         // current rack's bone travels and how fast it returns.

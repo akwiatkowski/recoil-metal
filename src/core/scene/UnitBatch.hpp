@@ -83,6 +83,8 @@ struct SecondaryTurrets {
         std::uint32_t parent;
         std::array<float, 3> pivot;
         std::array<float, 3> direction;
+        /// One-based physical slider; zero denotes an aiming rotation.
+        std::uint32_t slide = 0;
     };
     std::vector<Mount> mounts;
     std::vector<Joint> joints;
@@ -90,6 +92,32 @@ struct SecondaryTurrets {
     std::vector<std::uint32_t> boneJoints;
     /// Per-weapon exits for aim-only markers, including aliases of another gun.
     std::vector<std::vector<std::size_t>> rackMuzzles;
+
+    /// Indexed like rackMuzzles. Several exits (even different weapons)
+    /// can operate the same physical slider without adding their travel.
+    struct RecoilExit {
+        std::uint32_t rack, telescope;
+        std::size_t muzzleInRack;
+        RecoilSpec spec;
+    };
+    std::vector<std::vector<RecoilExit>> recoil;
+
+    /// The sim reports the last shot of an instantaneous volley. Delayed
+    /// salvos report each beat separately. Linked racks fire the same beat.
+    [[nodiscard]] bool firedExit(const unitdef::Weapon& gun, std::size_t weapon,
+                                 std::size_t last, std::size_t exit) const noexcept {
+        const auto count = rackMuzzles[weapon].size();
+        const auto shots = static_cast<std::size_t>(gun.bursts() ? 1 : gun.burstSize);
+        if (gun.rackFireTogether) {
+            if (weapon < recoil.size() && !recoil[weapon].empty()) {
+                const auto& exits = recoil[weapon];
+                const auto beat = exits[last % count].muzzleInRack;
+                return exits[exit].muzzleInRack <= beat && exits[exit].muzzleInRack + shots > beat;
+            }
+            return gun.racks.size() == count;
+        }
+        return (last + count - exit) % count < shots;
+    }
 };
 
 // One model and the instances to draw it at — the unit of work a renderer
@@ -152,8 +180,8 @@ struct UnitBatch {
     /// One row per drawn instance in instance order, one transform per joint.
     std::vector<BoneTransform> secondaryPoses;
 
-    /// Recoil slide for the primary weapon: subtree flags OR'd into the bone
-    /// buffer (rack AND telescope bits), SIGNED travel in elmos (negative =
+    /// Single-slide fallback for batches without authored rack joints.
+    /// Subtree flags (rack AND telescope bits), SIGNED travel in elmos (negative =
     /// backwards along the barrel, as authored), and the fraction of travel
     /// recovered per tick. Empty flags mean no authored rack — the gun does
     /// not kick.
@@ -193,6 +221,17 @@ struct UnitBatch {
     // A batch set to true whose instances are never written simply holds its
     // pose, which is the honest result of nothing driving it.
     bool animationDrivenByInstance = false;
+
+    /// A compact copy of the mount track for CPU muzzle attachments, sampled
+    /// on the same grid as the GPU. No skeleton evaluation on a shot or frame.
+    WalkOffsets turretWalk = model && animation && animationDrivenByInstance && turretAim.exists()
+        ? walkOffsets(*model, *animation, turretAim.boneFlags) : WalkOffsets{};
+
+    [[nodiscard]] float walkPhase(float distanceElmos, float speedElmosPerSecond) const noexcept {
+        if (!animation || animationWalkRate <= 0.0f) return 0.0f;
+        const float stride = speedElmosPerSecond * animation->duration / animationWalkRate;
+        return stride > 0.0f ? distanceElmos / stride : 0.0f;
+    }
 };
 
 // Draw order that visits every batch exactly once with identical texture pairs
