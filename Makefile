@@ -215,6 +215,11 @@ test-opening-ui: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
 	  --window 1600 900 --backing 1 --mute --opening-acceptance $(BUILD)/opening.png
 
+.PHONY: test-attack-ui
+test-attack-ui: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --ui-scale 1 --backing 1 --mute --attack-acceptance $(BUILD)/attack.png
+
 .PHONY: test-scout-ui
 test-scout-ui: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \

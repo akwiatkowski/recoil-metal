@@ -53,6 +53,11 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
   product movement, three consecutive standard 1× UEF runs passed all six
   products, including the inactive-window and Attack cancellation gates.
 
+- W6: `test-attack-ui` (15) selected UEL0201 and ordered Attack on UAB1101
+  through the rack and world. First attributed hit at tick 20 (600 → 576 HP),
+  destruction at tick 260 and empty queue by tick 262. The target starts
+  inside vision but beyond gun range. N still tests Attack cancellation.
+
 ## Harness failures, separate from gameplay
 
 Both stock HUD make targets stopped at `tools/capture_hud_scenarios.sh:33` because `rg` was absent from the child shell. The reported “Unexpected HUD state” was misleading. For diagnosis only, ran the unchanged script in Bash with `rg() { grep -E "$@"; }; export -f rg` (only `-q` ERE checks), `FA_INSTALL="$RM_FA_ROOT"`, `CAPTURE_BINARY=./build/p0-release/recoil-metal`, `CAPTURE_SCENARIOS=upgrade`, `guard` and `all` separately, each with its own `$out/<scenario>` directory. This does not turn the original targets green.

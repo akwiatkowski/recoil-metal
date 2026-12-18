@@ -2184,6 +2184,13 @@ int runWindowed(const Session& session) {
             uploadedBatches = units.batches.size();
         };
 
+        // Capture every relevant beat, even if AppKit coalesces timer callbacks.
+        struct {
+            rm::sim::UnitId shooter{}, target{};
+            rm::sim::Mag startingHP{};
+            int firstHit = -1;
+            int killed = -1;
+        } attackProbe;
         std::size_t acceptanceFrames = 0;
         bool acceptanceFastForward = false;
         int acceptanceResult = inputAcceptance ? 1 : 0;
@@ -2283,6 +2290,14 @@ int runWindowed(const Session& session) {
                 const rm::sim::TickReport report =
                     advanceMatch(runner, matchTicks, static_cast<float>(matchTicks)
                                                          * gAppTickRate.secondsPerTick());
+                if (attackProbe.target.generation != 0) {
+                    for (const auto& event : units.events.all()) {
+                        if (event.unit != attackProbe.target || event.instigator != attackProbe.shooter) continue;
+                        if (event.kind == rm::sim::EventKind::UnitDamaged && event.amount > rm::sim::Mag{}
+                            && attackProbe.firstHit < 0) attackProbe.firstHit = matchTicks;
+                        if (event.kind == rm::sim::EventKind::UnitDestroyed) attackProbe.killed = matchTicks;
+                    }
+                }
                 followUpgradeSelection(units, selected);
                 ++matchTicks;
 
@@ -3307,6 +3322,7 @@ int runWindowed(const Session& session) {
         case Workflow::Extractor: inputStage = 200; break;
         case Workflow::Recovery: inputStage = 250; break;
         case Workflow::Scout: inputStage = 300; break;
+        case Workflow::Attack: inputStage = 400; break;
         }
         rm::sim::UnitId inputExtractor{};
         rm::sim::Mag initialMassRate{}, initialEnergyRate{};
@@ -3520,6 +3536,7 @@ int runWindowed(const Session& session) {
 #include "app/OpeningAcceptance.inc"
 #include "app/EconomyAcceptance.inc"
 #include "app/ScoutAcceptance.inc"
+#include "app/AttackAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;
