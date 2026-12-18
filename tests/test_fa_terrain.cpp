@@ -226,6 +226,22 @@ TEST_CASE("C-292: a shot into the sea leaves no scorch", "[fa-terrain]") {
         CHECK(scene.impactMarks.empty());
     }
 
+    SECTION("a terrain collision on the seabed cannot leave a dry crater") {
+        rm::app::UnitScene scene = makeScene(true, 32.0f);
+        rm::app::PassabilitySet passability{field, true, 32.0f};
+        rm::vfs::Vfs content;
+        auto runner = rm::app::makeMatchRunner(scene, field, passability, content, {}, {});
+        runner.scripts.clear();
+        auto& shot = scene.projectiles.emplace_back();
+        shot.position = rm::test::at(500, 0, 500);
+        shot.firedByArmy = 0;
+        shot.pendingImpact = rm::sim::ImpactType::Terrain;
+        shot.visualId = "/projectiles/AIFSonanceShell02/AIFSonanceShell02_proj.bp";
+        (void)rm::app::advanceMatch(runner, 0, 0.0f);
+        REQUIRE(scene.events.count(rm::sim::EventKind::ProjectileImpact) == 1);
+        CHECK(scene.impactMarks.empty());
+    }
+
     SECTION("dry ground impact") {
         rm::app::UnitScene scene = makeScene(false, 0.0f);
         rm::app::PassabilitySet passability{field, false, 0.0f};

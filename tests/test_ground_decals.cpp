@@ -856,6 +856,51 @@ TEST_CASE("impact marks tag a weapon's own decal from the shot's projectile id",
           == Script::OhwalliScorch);
     CHECK(rm::app::scriptTagForProjectile("") == Script::BaseScorch);
 }
+TEST_CASE("scorch albedos rotate with their terrain fans and group without changing eviction",
+          "[decals][scorch]") {
+    using Script = rm::app::UnitScene::ImpactMarkScript;
+    rm::app::UnitScene scene;
+    scene.weaponVisuals.definitions["/env/common/decals/crater_radial01_albedo.dds"] = {1};
+    scene.weaponVisuals.definitions["/env/common/decals/scorch_011_albedo.dds"] = {0};
+    rm::app::noteImpactMark(scene, 100, 100, 8, 1, Script::SonanceCrater);
+    rm::app::noteImpactMark(scene, 120, 120, 8, 2, Script::ProtonScorch);
+    rm::app::noteImpactMark(scene, 140, 140, 8, 3, Script::SonanceCrater);
+    rm::app::noteImpactMark(scene, 160, 160, 8, 4, Script::NapalmScorch);
+    const auto field = rampAlongX(64);
+    rm::app::refreshWreckDecals(scene, field, 4);
+    const auto& vertices = scene.wreckDecals;
+    const auto stride = rm::wreckVertexCount(12);
+    REQUIRE(vertices.size() == 4 * stride);
+    CHECK(scene.impactMarks.front().tick == 1);
+    CHECK(vertices[0].material == 0);
+    CHECK(vertices[0].position[0] == Approx(120.f));
+    CHECK(vertices[3 * stride].material == UINT32_MAX);  // missing albedo: gradient fan
+    for (const auto i : {stride, 2 * stride}) {
+        CHECK(vertices[i].material == 1);
+        CHECK(vertices[i].uv == std::array{0.5f, 0.5f});
+        const auto& rim = vertices[i + 1];
+        CHECK(rim.uv[0] == Approx(1.f).margin(0.00001f));
+        CHECK(rim.uv[1] == Approx(0.5f).margin(0.00001f));
+        CHECK(rim.position[1] == Approx(field.heightAtWorld(rim.position[0], rim.position[2])
+                                         + rm::kRingLiftElmos));
+    }
+}
+
+TEST_CASE("a late permanent crater survives while the Quark splat expires", "[decals][scorch]") {
+    using Script = rm::app::UnitScene::ImpactMarkScript;
+    rm::app::UnitScene scene;
+    const auto field = flatAt(64, 0);
+    rm::app::noteImpactMark(scene, 100, 100, 8, 25, Script::QuantumCrater);
+    rm::app::noteImpactMark(scene, 140, 140, 20, 26, Script::QuarkSplat);
+    rm::app::refreshWreckDecals(scene, field, 27);
+    REQUIRE(scene.impactMarks.size() == 2);
+    const auto& rim = scene.wreckDecals.at(rm::wreckVertexCount(12) + 1).position;
+    CHECK(std::hypot(rim[0] - 140.f, rim[2] - 140.f) == Approx(12.f));
+    rm::app::refreshWreckDecals(scene, field, 26 + rm::sim::TickRate{}.ticks(rm::sim::seconds(601.f)));
+    REQUIRE(scene.impactMarks.size() == 1);
+    CHECK(scene.impactMarks.front().script == Script::QuantumCrater);
+}
+
 TEST_CASE("scripted decals retire at their authored duration", "[decals]") {
     // Retail's per-weapon `OnImpact` decals pass their OWN duration, not the
     // 300-600 s base spread (C-484): napalm `TIFNapalmCarpetBomb01` passes 15,

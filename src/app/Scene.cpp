@@ -384,25 +384,25 @@ inline constexpr int kImpactMarkLodMax = 350;  // (C-290 `GetRandomFloat(200,350
 /// splat/decal split. `BaseScorch` keeps the split; every other value draws
 /// what its corpus script states — the sonance crater pair's wider 12-elmo
 /// albedo (the 10-elmo normals ride the same mark), proton `scorch_011` at
-/// 10, napalm `scorch_001` at 3.75-5 (midpoint 4.375), EMP `nuke_scorch_001`
-/// at 28, frag `scorch_004` at 2.25-3.75 (midpoint 3.0), zhanasee
+/// 10, napalm `scorch_001` at 3.75-5, EMP `nuke_scorch_001`
+/// at 28, frag `scorch_004` at 2.25-3.75, zhanasee
 /// `Scorch_012` at 40. The blast radius still sizes the base scorch when a
 /// scripted shot ALSO scorches through its base class (all call their parent after).
 [[nodiscard]] float impactMarkScriptedRadius(UnitScene::ImpactMarkScript script,
-                                             float blastRadiusElmos) noexcept {
+                                             float blastRadiusElmos, float angle) noexcept {
     using Script = UnitScene::ImpactMarkScript;
     switch (script) {
         case Script::SonanceCrater: return 12.0f;  // elmos (albedo half of :19-20)
         case Script::ProtonScorch: return 10.0f;  // elmos (`CIFArtilleryProton01:15`)
-        case Script::NapalmScorch: return 4.375f;  // elmos (3.75-5 midpoint, `:13`)
+        case Script::NapalmScorch: return std::lerp(3.75f, 5.f, angle / (2.f * std::numbers::pi_v<float>));
         case Script::EmpScorch: return 28.0f;  // elmos (`CIFEMPFluxWarhead02:116`)
-        case Script::FragScorch: return 3.0f;  // elmos (2.25-3.75 midpoint, `:20`)
+        case Script::FragScorch: return std::lerp(2.25f, 3.75f, angle / (2.f * std::numbers::pi_v<float>));
         case Script::ZhanaseeScorch: return 40.0f;  // elmos (`SBOZhanaseeBomb01:29`)
         case Script::AntimatterScorch: return 16.0f;  // elmos (`FxSplatScale` 8 x2 albedo, `:95`)
         case Script::AntimatterShellScorch: return 16.0f;  // elmos (`FxSplatScale` 8 x2 albedo, `:118`)
         case Script::AntimatterSmallScorch: return 8.0f;  // elmos (`FxSplatScale` 4 x2 albedo, `:118`)
         case Script::SmallYieldScorch: return 6.0f;  // elmos (`:284` splat)
-        case Script::QuarkSplat: break;  // base splat/decal split (`defaultexplosions.lua:211`)
+        case Script::QuarkSplat: return 12.0f;  // `aeonprojectiles.lua`: CreateScorchMarkSplat(self, 3)
         case Script::StrategicNukeCrater: return 50.0f;  // elmos (`UEFNukeEffectController01:50-51`)
         case Script::QuantumCrater: return 50.0f;  // elmos (`AIFQuantumWarhead02:119-120`)
         case Script::SeraphimNukeCrater: return 300.0f;  // elmos (`SeraphimNukeEffectController01:187`)
@@ -515,7 +515,8 @@ inline constexpr float kImpactMarkLifetimeSecondsWidth = 300.0f;  // s (C-290 60
     if (mark.beamThread) {
         return gAppTickRate.ticks(rm::sim::seconds(mark.beamLifetimeSeconds));  // ticks (C-290)
     }
-    if (mark.script != UnitScene::ImpactMarkScript::BaseScorch) {
+    if (mark.script != UnitScene::ImpactMarkScript::BaseScorch
+        && mark.script != UnitScene::ImpactMarkScript::QuarkSplat) {
         const float authored = impactMarkScriptedLifetimeSeconds(mark.script);  // s (C-484)
         if (authored <= 0.0f) {
             return std::numeric_limits<rm::TickIndex>::max();  // ticks (retail duration 0 = permanent)
@@ -540,6 +541,18 @@ inline constexpr float kImpactMarkLifetimeSecondsWidth = 300.0f;  // s (C-290 60
 
 } // namespace
 
+UnitScene::ImpactMark makeImpactMark(float x, float z, float blastRadiusElmos,
+                                     TickIndex tick, UnitScene::ImpactMarkScript script) {
+    return UnitScene::ImpactMark{
+        .tick = tick,
+        .x = x,
+        .z = z,
+        .blastRadiusElmos = blastRadiusElmos,
+        .textureIndex = impactMarkScriptedTexture(script, impactMarkTexture(x, z, blastRadiusElmos)),
+        .lod = impactMarkLod(x, z),
+        .script = script};
+}
+
 void noteImpactMark(UnitScene& scene, float x, float z, float blastRadiusElmos,
                     rm::TickIndex tick, UnitScene::ImpactMarkScript script, bool beamThread,
                     float beamLifetimeSeconds) {
@@ -547,16 +560,9 @@ void noteImpactMark(UnitScene& scene, float x, float z, float blastRadiusElmos,
         scene.impactMarks.erase(scene.impactMarks.begin(),
                                 scene.impactMarks.begin() + 64);
     }
-    scene.impactMarks.push_back(UnitScene::ImpactMark{
-        .tick = tick,
-        .x = x,
-        .z = z,
-        .blastRadiusElmos = blastRadiusElmos,
-        .textureIndex = impactMarkScriptedTexture(script, impactMarkTexture(x, z, blastRadiusElmos)),
-        .lod = impactMarkLod(x, z),
-        .script = script,
-        .beamLifetimeSeconds = beamLifetimeSeconds,
-        .beamThread = beamThread});
+    auto& mark = scene.impactMarks.emplace_back(makeImpactMark(x, z, blastRadiusElmos, tick, script));
+    mark.beamLifetimeSeconds = beamLifetimeSeconds;
+    mark.beamThread = beamThread;
     ++scene.impactMarksRevision;
 }
 UnitScene::ImpactMarkScript scriptTagForProjectile(std::string_view projectileId) noexcept {
@@ -848,6 +854,48 @@ UnitScene::ImpactMarkScript scriptTagForProjectile(std::string_view projectileId
     return true;
 }
 
+void appendImpactDecals(std::vector<DecalVertex>& out, const HeightField& field,
+                        const WeaponVisuals& visuals, std::span<const UnitScene::ImpactMark> marks) {
+    if (marks.empty()) return;
+    marks = marks.last(std::min(marks.size(), UnitScene::kMaxImpactMarks));
+    // Group once on a mark revision, not on every draw. Keep the records in
+    // chronological order for eviction, and break material ties in that order.
+    std::array<std::pair<std::uint32_t, std::size_t>, UnitScene::kMaxImpactMarks> order;
+    for (std::size_t i = 0; i < marks.size(); ++i) {
+        const auto& mark = marks[i];
+        int slot = mark.textureIndex;
+        if (mark.beamThread && slot != 17) slot = kBeamScorchAlbedo;
+        else if (mark.script == UnitScene::ImpactMarkScript::BaseScorch && !mark.beamThread
+                 && mark.blastRadiusElmos / 8.0f > kImpactMarkScaleSplit)
+            slot += kScorchDecalOffset;
+        const auto it = visuals.definitions.find(kScorchAlbedos[slot]);
+        const auto material = it == visuals.definitions.end() ? UINT32_MAX : it->second.front();
+        order[i] = {material, i};
+    }
+    const auto sorted = std::span{order}.first(marks.size());
+    std::ranges::sort(sorted);
+    out.reserve(out.size() + marks.size() * rm::wreckVertexCount(kImpactMarkSegments));
+    for (const auto& [material, index] : sorted) {
+        const auto& mark = marks[index];
+        const float angle = impactMarkRotation(mark.x, mark.z);
+        const float radius = mark.beamThread ? mark.beamSizeElmos
+            : impactMarkScriptedRadius(mark.script, mark.blastRadiusElmos, angle);
+        const auto first = out.size();
+        rm::appendWreckMark(out, field, {mark.x, 0.0f, mark.z}, radius, kImpactMarkSegments, angle);
+        if (material == UINT32_MAX || first == out.size()) continue;
+        // Project in the fan's own axes: rotating only the perimeter leaves
+        // a world-axis texture stationary. Heights still follow the slope.
+        const float u = std::cos(angle) / (2.f * radius);
+        const float v = std::sin(angle) / (2.f * radius);
+        for (auto& vertex : std::span{out}.subspan(first)) {
+            const float dx = vertex.position[0] - mark.x;
+            const float dz = vertex.position[2] - mark.z;
+            vertex.uv = {0.5f + dx * u + dz * v, 0.5f + dz * u - dx * v};
+            vertex.material = material;
+        }
+    }
+}
+
 void refreshWreckDecals(UnitScene& scene, const rm::HeightField& field,
                         rm::TickIndex now) {
     // Ageing is time, not new marks: sweep expired scorch before the
@@ -859,7 +907,7 @@ void refreshWreckDecals(UnitScene& scene, const rm::HeightField& field,
     scene.impactMarks.erase(
         std::remove_if(scene.impactMarks.begin(), scene.impactMarks.end(),
                        [now](const UnitScene::ImpactMark& mark) {
-                           return now >= mark.tick + impactMarkLifetime(mark);
+                           return now >= mark.tick && now - mark.tick >= impactMarkLifetime(mark);
                        }),
         scene.impactMarks.end());
     if (scene.impactMarks.size() != before) {
@@ -895,19 +943,7 @@ void refreshWreckDecals(UnitScene& scene, const rm::HeightField& field,
                             rm::sim::fxToFloat(wreck.radiusElmos)
                                 * rm::kWreckMarkRadiusFactor);
     }
-    // Impact scorch beside the wrecks: dark discs where shots hit ground that
-    // killed nothing. Sized by retail's splat/decal split (`defaultexplosions.lua`
-    // C-290): the mark's blast radius recovers the explosion scale (radius/8),
-    // scale above 1.2 draws x3, otherwise x4 — so an artillery strike reads
-    // bigger than a rifle hit. Wreck marks stay permanent: the corpse is the
-    // record, and reclaim removes it. Twelve segments, not thirty-two — a
-    // bombardment leaves hundreds and nobody inspects one up close.
-    for (const UnitScene::ImpactMark& mark : scene.impactMarks) {
-        const float radius = mark.beamThread ? mark.beamSizeElmos
-                                             : impactMarkScriptedRadius(mark.script, mark.blastRadiusElmos);
-        rm::appendWreckMark(scene.wreckDecals, field, {mark.x, 0.0f, mark.z}, radius,
-                            kImpactMarkSegments, impactMarkRotation(mark.x, mark.z));
-    }
+    appendImpactDecals(scene.wreckDecals, field, scene.weaponVisuals, scene.impactMarks);
     scene.wreckDecalsFrom = scene.features.revision();
     scene.impactDecalsFrom = scene.impactMarksRevision;
 }

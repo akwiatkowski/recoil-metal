@@ -4,6 +4,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string_view>
 #include <vector>
 
 namespace rm {
@@ -14,7 +16,7 @@ namespace rm {
 // order was given — and they share everything but their outline. Both conform to
 // the ground rather than being flat quads tilted by a surface normal, both ride
 // the same buffer, and both are drawn in one call, which is why the colour is per
-// vertex rather than per draw.
+// vertex rather than per draw. Textured scorch fans are grouped by material.
 //
 // One vertex, laid out for direct upload with no repacking.
 //
@@ -26,11 +28,36 @@ namespace rm {
 struct DecalVertex {
     std::array<float, 3> position;  ///< world elmos, already lifted clear of the ground
     std::array<float, 4> colour;    ///< straight (non-premultiplied) rgba
+    std::array<float, 2> uv{};
+    std::uint32_t material = UINT32_MAX;  ///< ground overlays without an albedo use colour
 };
 
-static_assert(sizeof(DecalVertex) == 28,
-              "DecalVertex must stay tightly packed — the shader reads it as a "
-              "packed_float3 and a packed_float4");
+static_assert(sizeof(DecalVertex) == 40, "DecalVertex must match DecalVertexIn");
+
+/// The two base streams in defaultexplosions.lua and the per-script overrides.
+/// Indices 0..21 are ImpactMark::textureIndex; larger base hits select the
+/// decal counterpart of a splat. Duplicate names share one uploaded material.
+inline constexpr std::string_view kScorchAlbedos[]{
+    "/env/common/splats/scorch_001_albedo.dds", "/env/common/splats/scorch_002_albedo.dds",
+    "/env/common/splats/scorch_003_albedo.dds", "/env/common/splats/scorch_004_albedo.dds",
+    "/env/common/splats/scorch_005_albedo.dds", "/env/common/splats/scorch_006_albedo.dds",
+    "/env/common/splats/scorch_007_albedo.dds", "/env/common/splats/scorch_008_albedo.dds",
+    "/env/common/splats/scorch_009_albedo.dds", "/env/common/splats/scorch_010_albedo.dds",
+    "/env/common/decals/crater_radial01_albedo.dds", "/env/common/decals/scorch_011_albedo.dds",
+    "/env/common/decals/scorch_001_albedo.dds", "/env/common/decals/nuke_scorch_001_albedo.dds",
+    "/env/common/decals/scorch_004_albedo.dds", "/env/common/decals/scorch_012_albedo.dds",
+    "/env/common/decals/crater01_albedo.dds", "/env/common/splats/scorch_004_albedo.dds",
+    "/env/common/decals/crater01_albedo.dds", "/env/common/decals/nuke_scorch_002_albedo.dds",
+    "/env/common/splats/scorch_008_albedo.dds", "/env/common/decals/scorch_012_albedo.dds",
+    "/env/common/decals/scorch_001_albedo.dds", "/env/common/decals/scorch_002_albedo.dds",
+    "/env/common/decals/scorch_003_albedo.dds", "/env/common/decals/scorch_004_albedo.dds",
+    "/env/common/decals/scorch_005_albedo.dds", "/env/common/decals/scorch_006_albedo.dds",
+    "/env/common/decals/scorch_007_albedo.dds", "/env/common/decals/scorch_008_albedo.dds",
+    "/env/common/decals/scorch_009_albedo.dds", "/env/common/decals/scorch_010_albedo.dds",
+    "/env/common/splats/czar_mark01_albedo.dds",
+};
+inline constexpr int kScorchDecalOffset = 22;
+inline constexpr int kBeamScorchAlbedo = 32;
 
 /// Segments around a selection ring.
 ///

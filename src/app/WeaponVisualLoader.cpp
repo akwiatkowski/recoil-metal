@@ -1,4 +1,5 @@
 #include "core/scene/WeaponVisuals.hpp"
+#include "core/scene/GroundDecals.hpp"
 #include "app/FafAi.hpp"
 #include "core/blueprint/BlueprintMesh.hpp"
 #include "core/unit/UnitBlueprint.hpp"
@@ -345,6 +346,19 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
         lua_pop(lua, 2);  // emitter table, then terrain row
     }
     lua_pop(lua, 1);  // flattened table
+    // Reuse the material upload and VFS override order. A missing albedo
+    // keeps the untextured ground fan; it isn't a missing projectile emitter.
+    for (const auto path : kScorchAlbedos) {
+        if (result.definitions.contains(path)) continue;
+        const auto bytes = content.read(path);
+        if (!bytes) continue;
+        auto texture = dds::load(*bytes);
+        if (!texture || texture->faces != 1) continue;
+        const auto id = static_cast<std::uint32_t>(result.materials.size());
+        result.definitions[std::string(path)] = {id};
+        result.materials.push_back(WeaponMaterial{.emitter = std::string(path),
+                                                  .texture = std::move(*texture)});
+    }
     return result;
 }
 } // namespace rm

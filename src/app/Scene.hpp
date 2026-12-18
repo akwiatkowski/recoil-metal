@@ -983,8 +983,8 @@ struct UnitScene {
         /// C-290): one of 10 splat textures (`scorch_001`-`010_albedo`) at
         /// splat scale, one of 10 decal textures (same names, past the 1.2
         /// scale split). Derived from the mark's own position bits like the
-        /// rotation angle — replay-identical, off the sim RNG (C-297), so the
-        /// future FA-PRESENT texture projection samples what retail drew.
+        /// rotation angle — replay-identical, off the sim RNG (C-297). Selects
+        /// the mounted albedo when projecting the mark onto the terrain.
         int textureIndex = 0;
         /// Retail's LOD pick for this scorch (`defaultexplosions.lua:211,215`
         /// C-290): both paths pass `GetRandomFloat(200,350)`. Derived from the
@@ -1925,6 +1925,11 @@ void refreshWreckDecals(UnitScene& scene, const HeightField& field, TickIndex no
 /// `CIFArtilleryProton01` scorch_011, `TIFNapalmCarpetBomb01` napalm scorch,
 /// `CIFEMPFluxWarhead02` nuke scorch. Anything else is `BaseScorch`.
 [[nodiscard]] UnitScene::ImpactMarkScript scriptTagForProjectile(std::string_view projectileId) noexcept;
+/// The same mark and terrain projection are used by live fire and the impact gallery.
+[[nodiscard]] UnitScene::ImpactMark makeImpactMark(float x, float z, float blastRadiusElmos,
+                                                  TickIndex tick, UnitScene::ImpactMarkScript script);
+void appendImpactDecals(std::vector<DecalVertex>& out, const HeightField& field,
+                        const WeaponVisuals& visuals, std::span<const UnitScene::ImpactMark> marks);
 /// Whether a per-weapon `OnImpact` decal also lays on a hull strike (C-484):
 /// `AIFSonanceShell02` lays its crater pair unconditionally,
 /// `SIFSuthanusArtilleryShell02` on anything but Shield/Water/UnitAir,

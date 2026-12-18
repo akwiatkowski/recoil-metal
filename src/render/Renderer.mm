@@ -1596,8 +1596,17 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
             static_cast<NS::UInteger>(instanceSlot_ * kMaxDecalVertices * sizeof(DecalVertex)),
             kVertexBufferIndex);
         encoder->setVertexBytes(&uniforms, sizeof(uniforms), kUniformBufferIndex);
-        encoder->drawPrimitives(MTL::PrimitiveType::PrimitiveTypeTriangle, NS::UInteger{0},
-                                static_cast<NS::UInteger>(decalVertexCount_));
+        const auto* decals = static_cast<const DecalVertex*>(decalBuffer_->contents())
+                           + instanceSlot_ * kMaxDecalVertices;
+        for (std::size_t first = 0; first < decalVertexCount_;) {
+            const auto id = decals[first].material;
+            std::size_t end = first + 3;
+            while (end < decalVertexCount_ && decals[end].material == id) end += 3;
+            encoder->setFragmentTexture(id < weaponTextures_.size()
+                                            ? weaponTextures_[id].texture : groundTexture_, 0);
+            encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, first, end - first);
+            first = end;
+        }
     }
 
     // --- The build ghost ----------------------------------------------------

@@ -368,6 +368,12 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             case sim::ImpactType::UnitAir: field="FxImpactAirUnit"; break;
             default: break;
             }
+            const auto firstImpact = state ? state->bursts.size() : 0;
+            const bool lightsImpact = event.impactType == sim::ImpactType::Terrain
+                                   || event.impactType == sim::ImpactType::Prop
+                                   || event.impactType == sim::ImpactType::Unit
+                                   || event.impactType == sim::ImpactType::UnitAir
+                                   || event.impactType == sim::ImpactType::Projectile;
             const bool classAuthored = burst(event.visualId + "#" + field, at, direction);
             if (impactType == sim::ImpactType::Water) break;
             if (impactType == sim::ImpactType::Underwater || impactType == sim::ImpactType::UnitUnderwater
@@ -400,17 +406,26 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     terrainAuthored = burst(key, at, direction, {}, "", 0, -1, spec->second.scale);
                 }
             }
-            if (classAuthored || terrainAuthored) break;
-            // The smoke: premultiplied grey, drifting up, gone in half a second. One puff
-            // per impact rather than a burst — a battle is many impacts, and the burst is
-            // the battle.
+            if (classAuthored || terrainAuthored) {
+                if (lightsImpact) {
+                    for (auto i = firstImpact; i < state->bursts.size(); ++i) {
+                        auto& layer = state->bursts[i];
+                        layer.impactLight = visuals->materials[layer.material].blend == EffectBlend::Add;
+                    }
+                }
+                break;
+            }
+            // No authored list: scale the flash with the damage footprint. An
+            // explicit empty list above is silence, not a missing definition.
+            const float blast = lightsImpact ? sim::fxToFloat(event.blastRadiusElmos) : 0.0f;
+            const float flashSize = std::clamp(blast * 2.0f, kSparkSize, 36.0f);
             into.push_back(Particle{
                 .origin = at,
                 .age = 0.0f,
                 .velocity = {0.0f, 9.0f, 0.0f},
                 .lifetime = kPuffLifetime,
                 .colour = {0.22f, 0.20f, 0.18f, 0.55f},
-                .size = kPuffSize,
+                .size = std::max(kPuffSize, flashSize),
             });
             into.push_back(Particle{
                 .origin = at,
@@ -418,7 +433,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 .velocity = {0.0f, 2.0f, 0.0f},
                 .lifetime = kSparkLifetime,
                 .colour = {1.0f, 0.6f, 0.3f, 0.0f},
-                .size = kSparkSize,
+                .size = flashSize,
             });
             break;
         }
@@ -543,6 +558,10 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     particle.velocity[axis] *= emitter.scale;
                     particle.acceleration[axis] *= emitter.scale;
                 }
+            }
+            if (emitter.impactLight && into.size() != first) {
+                setImpactLight(into[first], material);
+                emitter.impactLight = false;
             }
             if (into.size() != first && emitter.owner.generation != 0
                 && (!emitter.weapon.empty() || emitter.target.generation != 0)) {

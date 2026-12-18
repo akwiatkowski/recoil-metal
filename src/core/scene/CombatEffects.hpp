@@ -38,6 +38,7 @@ struct CombatEffectBurst {
     sim::UnitId target{};
     bool started = false;
     int weaponIndex = -1;
+    bool impactLight = false;  ///< Only the first sprite of an additive impact emitter casts light.
 };
 /// A beam that is still being drawn. The firing event fixes its lifetime; the app moves
 /// `from` to the shooter's muzzle and `to` to the target each tick, and every tick draws

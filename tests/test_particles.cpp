@@ -3,6 +3,8 @@
 // rate does not depend on the frame rate, that expired particles go, that a
 // stationary unit makes none, and that the cap holds.
 #include "core/scene/Particles.hpp"
+#include "core/scene/CombatEffects.hpp"
+#include "support/RetailInstall.hpp"
 #include "core/scene/WeaponVisuals.hpp"
 
 #include <catch2/catch_approx.hpp>
@@ -342,6 +344,87 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE("authored impact light follows the selected additive ramp, not smoke or trails",
+          "[blast][effects]") {
+    rm::WeaponVisuals visuals;
+    auto& flash = visuals.materials.emplace_back();
+    flash.blend = rm::EffectBlend::Add;
+    flash.emitRate.keys = {{0, 5, 0}};
+    flash.particleLifetime.keys = {{0, 1, 0}};
+    flash.startSize.keys = flash.endSize.keys = {{0, 1, 0}};
+    flash.rampSelection.keys = {{0, 0.75f, 0}};
+    // The top strip is orange, the chosen bottom strip is blue.
+    flash.ramp = {.width = 1, .height = 2, .mipLevels = 1, .format = rm::dds::Format::Bgra8,
+                  .data = {std::byte{0}, std::byte{96}, std::byte{255}, std::byte{255},
+                           std::byte{255}, std::byte{64}, std::byte{0}, std::byte{255}}};
+    visuals.materials.push_back(flash);
+    visuals.materials.back().startSize.keys = {{0, 2, 0}};
+    visuals.materials.push_back(visuals.materials.back());
+    visuals.materials.back().startSize.keys = {{0, 8, 0}};
+    visuals.materials.back().blend = rm::EffectBlend::Alpha;
+    visuals.definitions["bolt#fximpactland"] = {0, 1, 2};
+    visuals.scales["bolt#fximpactland"] = 0.5f;
+    visuals.definitions["bolt#fximpactunit"] = {};
+    std::vector<rm::Particle> hits;
+    rm::sim::Event hit{.kind = rm::sim::EventKind::ProjectileImpact,
+                       .impactType = rm::sim::ImpactType::Terrain, .visualId = "bolt"};
+    rm::emitCombatEffects(hits, {&hit, 1}, &visuals);
+    // A ribbon's zero alpha is not the procedural additive convention.
+    hits.push_back(rm::Particle{.colour = {1, 1, 1, 0}, .size = 200, .material = 0, .flags = 2});
+    const auto lights = rm::selectBlastLights(hits);
+    CHECK(lights[0].radius == Approx(64.f));  // wider layer, scaled to 16 elmos
+    CHECK(lights[0].colour[2] == Approx(1.f));
+    CHECK(lights[0].colour[0] == Approx(0.f));
+    CHECK(lights[1].intensity == 0.f);
+    hits.clear();
+    hit.impactType = rm::sim::ImpactType::Unit;
+    rm::emitCombatEffects(hits, {&hit, 1}, &visuals);
+    CHECK(hits.empty());
+    hit.impactType = rm::sim::ImpactType::Terrain;
+    visuals.materials[0].lodCutoffElmos = visuals.materials[1].lodCutoffElmos = 10.f;
+    const std::array eye{20.f, 0.f, 0.f};
+    rm::emitCombatEffects(hits, {&hit, 1}, &visuals, nullptr, 0.1f, {}, {}, {}, &eye);
+    CHECK(rm::selectBlastLights(hits)[0].intensity == 0.f);
+}
+
+TEST_CASE("mounted Gauss and Disruptor hit ramps cast different light", "[blast][corpus]") {
+    const auto root = rm::test::retailInstall() / "gamedata";
+    if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
+    rm::vfs::Vfs content;
+    REQUIRE(content.mountArchive(root / "effects.scd"));
+    REQUIRE(content.mountArchive(root / "textures.scd"));
+    rm::WeaponVisuals visuals;
+    const std::array<std::string, 1> gauss{"/effects/emitters/gauss_cannon_hit_01_emit.bp"};
+    const std::array<std::string, 1> disruptor{"/effects/emitters/adisruptor_hit_01_emit.bp"};
+    rm::loadWeaponMaterials(visuals, content, "gauss#FxImpactLand", gauss);
+    rm::loadWeaponMaterials(visuals, content, "disruptor#FxImpactLand", disruptor);
+    REQUIRE(visuals.unavailable.empty());
+    rm::sim::Event hit{.kind = rm::sim::EventKind::ProjectileImpact,
+                       .impactType = rm::sim::ImpactType::Terrain, .visualId = "gauss"};
+    std::vector<rm::Particle> hits;
+    rm::emitCombatEffects(hits, {&hit, 1}, &visuals);
+    const auto warm = rm::selectBlastLights(hits)[0];
+    CHECK(warm.colour[0] > warm.colour[2]);
+    hits.clear();
+    hit.visualId = "disruptor";
+    rm::emitCombatEffects(hits, {&hit, 1}, &visuals);
+    const auto cool = rm::selectBlastLights(hits)[0];
+    CHECK(cool.colour[2] > cool.colour[0]);
+    CHECK(warm.radius > cool.radius);
+}
+
+TEST_CASE("unknown artillery lit footprint grows with blast radius", "[blast][effects]") {
+    rm::sim::Event hit{.kind = rm::sim::EventKind::ProjectileImpact,
+                       .impactType = rm::sim::ImpactType::Terrain};
+    std::vector<rm::Particle> hits;
+    rm::emitCombatEffects(hits, {&hit, 1});
+    const float direct = rm::selectBlastLights(hits)[0].radius;
+    hits.clear();
+    hit.blastRadiusElmos = rm::sim::Fx::fromInt(12);
+    rm::emitCombatEffects(hits, {&hit, 1});
+    CHECK(rm::selectBlastLights(hits)[0].radius > direct);
+}
 
 TEST_CASE("the brightest additive flashes become lights, dust never does", "[blast]") {
     const std::vector<rm::Particle> particles{

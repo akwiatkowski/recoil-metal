@@ -102,7 +102,8 @@ void composeHeadlessInterface(rm::Renderer& renderer, const Session& session,
     if (weaponGallery) {
         const float x = map->field.widthElmos() * 0.5f;
         const float z = map->field.depthElmos() * 0.5f;
-        renderer.focusOn({x, map->field.heightAtWorld(x,z) + 100.0f, z}, 170.0f);
+        const float lift = hasFlag(argc, argv, "--impact-gallery") ? 3.f : 100.f;
+        renderer.focusOn({x, map->field.heightAtWorld(x,z) + lift, z}, 170.0f);
         renderer.camera().pitch = 1.4f;
     }
             // Selection rings need a selection, and a headless run has no
@@ -561,6 +562,16 @@ void composeHeadlessInterface(rm::Renderer& renderer, const Session& session,
                         units.weaponVisuals.find(examples[i].second).size());
                 }
                 if (hasFlag(argc, argv, "--impact-gallery")) {
+                    // Spent hits in a separate column, clear of the active flashes.
+                    constexpr std::array spent{"AIFSonanceShell02", "CIFArtilleryProton01",
+                                               "TIFNapalmCarpetBomb01", "AIFFragmentationSensorShell03"};
+                    std::array<UnitScene::ImpactMark, spent.size()> marks;
+                    for (std::size_t i = 0; i < spent.size(); ++i) {
+                        const float z = centre.z + (static_cast<float>(i) - 2.5f) * 16.f;
+                        marks[i] = makeImpactMark(centre.x, z, 0.f, 0, scriptTagForProjectile(spent[i]));
+                    }
+                    appendImpactDecals(vertices, map->field, units.weaponVisuals, marks);
+                    renderer.setGroundDecals(vertices);
                     // A seventh row: the FALLBACK vocabulary — what a shot whose weapon
                     // authored no visuals still fires with. Flash plus halo at the
                     // muzzle, the beam chain to the strike, a tracer in flight.

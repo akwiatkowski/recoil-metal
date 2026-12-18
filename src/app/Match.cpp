@@ -2113,12 +2113,14 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
                     .viewer = viewer,
                 });
             }
-        } else if (event.kind == rm::sim::EventKind::ProjectileImpact
-                   && (event.impactType == rm::sim::ImpactType::Terrain
-                       || event.impactType == rm::sim::ImpactType::Prop
-                       || (event.impactType == rm::sim::ImpactType::Unit
-                           && scriptTagMarksHull(
-                               scriptTagForProjectile(event.visualId))))) {
+        } else if (event.kind == rm::sim::EventKind::ProjectileImpact) {
+            if (event.impactType != rm::sim::ImpactType::Terrain
+                && event.impactType != rm::sim::ImpactType::Prop
+                && event.impactType != rm::sim::ImpactType::Unit) continue;
+            // A seabed collision also arrives as Terrain, not as Water.
+            if (scene.hasWater && rm::sim::fxToFloat(event.at[1]) < scene.waterLevelElmos) continue;
+            const auto script = scriptTagForProjectile(event.visualId);
+            if (event.impactType == rm::sim::ImpactType::Unit && !scriptTagMarksHull(script)) continue;
             // Non-lethal ground hits scorch too: a battle that only marks its kills
             // forgets most of what happened there. Water and shields leave no mark.
             // Sized from the shot's blast radius (`defaultexplosions.lua` C-290):
@@ -2131,8 +2133,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
             noteImpactMark(scene, rm::sim::fxToFloat(event.at[0]),
                            rm::sim::fxToFloat(event.at[2]),
                            rm::sim::fxToFloat(event.blastRadiusElmos),
-                           static_cast<rm::TickIndex>(tickIndex),
-                           scriptTagForProjectile(event.visualId));
+                           static_cast<rm::TickIndex>(tickIndex), script);
         } else if (event.kind == rm::sim::EventKind::BeamFired
                    && !scene.store.alive(event.instigator)) {
             // A beam's scorch: hitscan, no projectile, so no `ProjectileImpact`

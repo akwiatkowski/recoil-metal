@@ -55,6 +55,7 @@ struct Particle {
     /// coasts; positive decays velocity as `v*(1-e^-kt)/k`
     /// (`shader-metal-port.md §3.2`). Zero on non-weapon particles.
     float drag = 0.0f;
+    /// Bits 8..31 hold the authored impact's RGB8 light, independent of sprite tint.
     std::uint32_t flags = 0; ///< bit 0: flat XZ; bit 1: ribbon; bit 2: ring; bit 3: water surface
     /// For a ribbon segment (flags bit 1): the trail-relative coordinate at the strip's
     /// origin end and at its far end, 0 at the projectile's head and 1 at the authored
@@ -94,10 +95,12 @@ struct BlastLight {
 /// per-pixel arithmetic on every unit and terrain fragment.
 inline constexpr std::size_t kBlastLightCount = 3;
 
-/// The brightest additive flashes, as lights. Dust and smoke (blended, alpha > 0)
-/// never qualify — only things that ADD light can cast it. Positions are current
-/// (origin + velocity × age, the same arithmetic the vertex shader does);
-/// intensity fades with age so a dying flash dims instead of popping out.
+struct WeaponMaterial;
+/// Cache the impact's radiance separately from the tint the shader applies to its texture.
+void setImpactLight(Particle& particle, const WeaponMaterial& material) noexcept;
+
+/// The brightest procedural flashes and authored impact lights. Smoke, ribbon
+/// strips and non-additive materials never compete for the three slots.
 [[nodiscard]] std::array<BlastLight, kBlastLightCount>
 selectBlastLights(std::span<const Particle> particles) noexcept;
 

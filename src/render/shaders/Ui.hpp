@@ -28,11 +28,15 @@ inline constexpr const char* kUi = R"MSL(
 struct DecalVertexIn {
     packed_float3 position;
     packed_float4 colour;
+    packed_float2 uv;
+    uint material;
 };
 
 struct DecalOut {
     float4 position [[position]];
     float4 colour;
+    float2 uv;
+    uint material [[flat]];
 };
 
 vertex DecalOut decalVertex(uint vid [[vertex_id]],
@@ -41,10 +45,16 @@ vertex DecalOut decalVertex(uint vid [[vertex_id]],
     DecalOut out;
     out.position = u.viewProjection * float4(float3(vertices[vid].position), 1.0);
     out.colour = float4(vertices[vid].colour);
+    out.uv = float2(vertices[vid].uv);
+    out.material = vertices[vid].material;
     return out;
 }
 
-fragment float4 decalFragment(DecalOut in [[stage_in]]) {
+fragment float4 decalFragment(DecalOut in [[stage_in]], texture2d<float> albedo [[texture(0)]]) {
+    if (in.material != 0xffffffffu) {
+        constexpr sampler linearSampler(filter::linear, mip_filter::linear, address::clamp_to_edge);
+        return albedo.sample(linearSampler, in.uv);
+    }
     return in.colour;
 }
 

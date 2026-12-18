@@ -1,4 +1,5 @@
 #include "core/scene/Particles.hpp"
+#include "core/scene/WeaponVisuals.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,66 @@ constexpr std::array<float, 3> kDustColour{{0.80f, 0.75f, 0.66f}};
     return bits / 8388608.0f - 1.0f;
 }
 
+// A single sample from a DDS ramp, not a decompression of the texture. Retail
+// gauss_cannon_hit_01 uses BC3 white-orange; hit_02 and hit_05 use BGRA8.
+[[nodiscard]] std::array<float, 4> rampTexel(const dds::Texture& ramp, int x, int y) noexcept {
+    const auto* bytes = reinterpret_cast<const unsigned char*>(ramp.data.data());
+    if (ramp.format == dds::Format::Bgra8) {
+        const auto* pixel = bytes + static_cast<std::size_t>(y) * ramp.mipBytesPerRow(0) + x * 4;
+        return {pixel[2] / 255.f, pixel[1] / 255.f, pixel[0] / 255.f, pixel[3] / 255.f};
+    }
+    const auto* block = bytes + static_cast<std::size_t>(y / 4) * ramp.mipBytesPerRow(0)
+                              + static_cast<std::size_t>(x / 4) * dds::bytesPerBlock(ramp.format);
+    const int texel = (y % 4) * 4 + x % 4;
+    float alpha = 1.0f;
+    if (ramp.format == dds::Format::Bc3) {
+        const int offset = 3 * texel;
+        const auto* pair = block + 2 + offset / 8;
+        const int code = ((pair[0] | (pair[1] << 8)) >> (offset % 8)) & 7;
+        const int steps = block[0] > block[1] ? 7 : 5;
+        if (code < 2) alpha = block[code] / 255.f;
+        else if (code > steps) alpha = code == 7 ? 1.f : 0.f;
+        else alpha = std::lerp(block[0] / 255.f, block[1] / 255.f,
+                               static_cast<float>(code - 1) / static_cast<float>(steps));
+    } else if (ramp.format == dds::Format::Bc2) {
+        alpha = ((block[texel / 2] >> (4 * (texel % 2))) & 15) / 15.f;
+    }
+    const auto* rgb = block + (ramp.format == dds::Format::Bc1 ? 0 : 8);
+    const int first = rgb[0] | (rgb[1] << 8);
+    const int last = rgb[2] | (rgb[3] << 8);
+    const int code = (rgb[4 + texel / 4] >> (2 * (texel % 4))) & 3;
+    const bool three = ramp.format == dds::Format::Bc1 && first <= last;
+    if (three && code == 3) return {};
+    const float weight = code < 2 ? static_cast<float>(code)
+                                 : three ? 0.5f : static_cast<float>(code - 1) / 3.f;
+    return {std::lerp((first >> 11) / 31.f, (last >> 11) / 31.f, weight),
+            std::lerp(((first >> 5) & 63) / 63.f, ((last >> 5) & 63) / 63.f, weight),
+            std::lerp((first & 31) / 31.f, (last & 31) / 31.f, weight), alpha};
+}
+
 } // namespace
+
+void setImpactLight(Particle& particle, const WeaponMaterial& material) noexcept {
+    // The ramp's ends are often transparent. Integrate the bright middle
+    // of the chosen row once at birth; the light then fades with the sprite.
+    std::array<float, 3> energy{1, 1, 1};
+    const auto& ramp = material.ramp;
+    if (!ramp.data.empty()) {
+        energy = {};
+        const int row = std::clamp(static_cast<int>(particle.animation[2] * static_cast<float>(ramp.height)),
+                                   0, ramp.height - 1);
+        for (int step = 1; step <= 3; ++step) {
+            const auto sample = rampTexel(ramp, step * ramp.width / 4, row);
+            for (std::size_t c = 0; c < 3; ++c) energy[c] += sample[c] * sample[3] / 3.f;
+        }
+    }
+    const float opacity = (material.startColour[3] + material.endColour[3]) * 0.5f;
+    for (std::size_t c = 0; c < 3; ++c) {
+        const float tint = (material.startColour[c] + material.endColour[c]) * 0.5f;
+        const float channel = std::clamp(energy[c] * tint * opacity, 0.f, 1.f);
+        particle.flags |= static_cast<std::uint32_t>(channel * 255.f + 0.5f) << (8 * (c + 1));
+    }
+}
 
 void advanceParticles(std::vector<Particle>& particles, float seconds) {
     if (seconds < 0.0f) {
@@ -69,26 +129,49 @@ selectBlastLights(std::span<const Particle> particles) noexcept {
         float size = 0.0f;
         float intensity = 0.0f;
         std::size_t index = 0;
+        std::array<float, 3> colour{};
     };
     std::array<Candidate, kBlastLightCount> best{};
     for (std::size_t i = 0; i < particles.size(); ++i) {
         const Particle& particle = particles[i];
-        if (particle.colour[3] != 0.0f || particle.age >= particle.lifetime) {
-            continue;
+        if (particle.age >= particle.lifetime) continue;
+        const bool textured = particle.material != UINT32_MAX;
+        std::array<float, 3> colour;
+        if (textured) {
+            // Trails also carry zero alpha; unlike a procedural flash this
+            // says nothing about whether their material emits light.
+            if ((particle.flags >> 8) == 0) continue;
+            for (std::size_t c = 0; c < 3; ++c)
+                colour[c] = static_cast<float>((particle.flags >> (8 * (c + 1))) & 255u) / 255.f;
+        } else {
+            if (particle.colour[3] != 0.f) continue;
+            std::copy_n(particle.colour.begin(), 3, colour.begin());
         }
         const float size = particle.size + particle.growth * particle.age;
-        const float brightness =
-            std::max({particle.colour[0], particle.colour[1], particle.colour[2]});
+        const float brightness = std::max({colour[0], colour[1], colour[2]});
         const float intensity = brightness * (1.0f - particle.age / particle.lifetime);
         const float score = size * intensity;
+        if (score <= best.back().score) continue;
+        // A layered impact can contain several coincident flares. Keep the
+        // strongest one rather than blowing out one hit with all three slots.
+        if (textured) {
+            bool covered = false;
+            for (auto& candidate : best) {
+                if (candidate.score <= 0.f) break;
+                const auto& other = particles[candidate.index];
+                if (other.material == UINT32_MAX || other.origin != particle.origin) continue;
+                if (score <= candidate.score) covered = true;
+                else candidate.score = 0.f;
+                break;
+            }
+            if (covered) continue;
+        }
         // Insertion into a sorted top three, shifting down: replacing in place
         // would drop whatever sat below the insertion point.
         for (std::size_t s = 0; s < kBlastLightCount; ++s) {
             if (score > best[s].score) {
-                for (std::size_t t = kBlastLightCount - 1; t > s; --t) {
-                    best[t] = best[t - 1];
-                }
-                best[s] = Candidate{score, size, intensity, i};
+                auto next = Candidate{score, size, intensity, i, colour};
+                for (; s < kBlastLightCount && next.score > 0.f; ++s) std::swap(best[s], next);
                 break;
             }
         }
@@ -100,13 +183,15 @@ selectBlastLights(std::span<const Particle> particles) noexcept {
         }
         const Particle& particle = particles[best[s].index];
         lights[s] = BlastLight{
-            .position = {particle.origin[0] + particle.velocity[0] * particle.age,
-                         particle.origin[1] + particle.velocity[1] * particle.age,
-                         particle.origin[2] + particle.velocity[2] * particle.age},
             .radius = best[s].size * 4.0f,
-            .colour = {particle.colour[0], particle.colour[1], particle.colour[2]},
+            .colour = best[s].colour,
             .intensity = best[s].intensity,
         };
+        const float t = particle.age;
+        const float travel = particle.drag > 0.f ? -std::expm1(-particle.drag * t) / particle.drag : t;
+        for (std::size_t c = 0; c < 3; ++c)
+            lights[s].position[c] = particle.origin[c] + particle.velocity[c] * travel
+                                   + 0.5f * particle.acceleration[c] * t * t;
     }
     return lights;
 }
