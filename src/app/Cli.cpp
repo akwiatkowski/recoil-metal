@@ -160,6 +160,7 @@ WindowOptions parseWindow(int argc, const char* argv[]) {
         else if (flag == "--scout-acceptance") options.workflow = Workflow::Scout;
         else if (flag == "--attack-acceptance") options.workflow = Workflow::Attack;
         else if (flag == "--queue-acceptance") options.workflow = Workflow::Queue;
+        else if (flag == "--engineering-acceptance") options.workflow = Workflow::Engineering;
         else continue;
         if (i + 1 >= argc || std::string_view{argv[i + 1]}.starts_with("--")) {
             throw std::invalid_argument{std::string{argv[i]} + " requires an output PNG path"};

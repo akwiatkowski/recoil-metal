@@ -1,7 +1,7 @@
 # Next wave — finish a human skirmish
 
-W1–W6 implemented; see [retest evidence](m1-assessment.md#wave-1-retests-not-a-three-run-certification).
-Run W7 with a player; W8 and W9 can proceed independently.
+W1–W6, W8 and W9 implemented; see [retest evidence](m1-assessment.md#wave-1-retests-not-a-three-run-certification).
+Run W7 with a player, then W10 across three clean runs on one candidate.
 The table retains the original acceptance criteria.
 
 Start with one ticket. Read its rows in the [assessment](m1-assessment.md), [workflow contract](m1-workflows.md) and [evidence map](m1-evidence.md). IDs refer to M1. Use the [gate rules](milestones-acceptance.md). W1–W2 fix observed harness problems. W3–W9 address missing proof: reproduce before changing gameplay. Keep the existing golden. No new runner or dashboard needed.

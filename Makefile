@@ -222,6 +222,11 @@ test-queue-ui: build check-fa
 	  --window 1600 900 --ui-scale 1 --backing 1 --mute --play 45 \
 	  --replay-commands tests/fixtures/hud-production.commands --queue-acceptance $(BUILD)/queue.png
 
+.PHONY: test-engineering-ui
+test-engineering-ui: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --ui-scale 1 --backing 1 --mute --engineering-acceptance $(BUILD)/engineering.png
+
 .PHONY: test-attack-ui
 test-attack-ui: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \

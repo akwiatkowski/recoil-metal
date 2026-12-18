@@ -63,6 +63,12 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
   command order 2, 4, 3. `UP` moves a pending product one row earlier,
   including across pages, but cannot displace the active job.
 
+- W9: `test-engineering-ui` measured 10.00 solo versus 12.50 assisted work
+  over five ticks each on the same funded factory job. After combat the
+  engineer repaired the tank from 279 to 300 HP. Reclaim added 30.600 mass
+  net of 2.000 generated mass, with spare storage and no concurrent spending.
+  Assist stopped explicitly; Repair and Reclaim retired on completion.
+
 ## Harness failures, separate from gameplay
 
 Both stock HUD make targets stopped at `tools/capture_hud_scenarios.sh:33` because `rg` was absent from the child shell. The reported “Unexpected HUD state” was misleading. For diagnosis only, ran the unchanged script in Bash with `rg() { grep -E "$@"; }; export -f rg` (only `-q` ERE checks), `FA_INSTALL="$RM_FA_ROOT"`, `CAPTURE_BINARY=./build/p0-release/recoil-metal`, `CAPTURE_SCENARIOS=upgrade`, `guard` and `all` separately, each with its own `$out/<scenario>` directory. This does not turn the original targets green.

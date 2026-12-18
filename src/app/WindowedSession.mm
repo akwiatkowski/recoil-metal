@@ -3320,6 +3320,7 @@ int runWindowed(const Session& session) {
         case Workflow::Scout: inputStage = 300; break;
         case Workflow::Attack: inputStage = 400; break;
         case Workflow::Queue: inputStage = 500; break;
+        case Workflow::Engineering: inputStage = 600; break;
         }
         rm::sim::UnitId inputExtractor{};
         rm::sim::Mag initialMassRate{}, initialEnergyRate{};
@@ -3344,6 +3345,11 @@ int runWindowed(const Session& session) {
         std::string inputAcuName;
         rm::sim::Transform acuMoveStarted{};
         rm::sim::UnitId inputEngineer{};
+        struct {
+            rm::sim::Mag sampleRemaining{}, soloWork{}, damagedHP{}, wreckMass{}, storedMass{}, generatedMass{};
+            int soloTicks = 0;
+            rm::sim::FeatureId wreck{};
+        } engineering;
         std::string inputUpgrade, inputShipyard;
         int inputUpgradeTier = 2;
         std::array<float, 2> inputWaterSite{};
@@ -3535,6 +3541,7 @@ int runWindowed(const Session& session) {
 #include "app/ScoutAcceptance.inc"
 #include "app/AttackAcceptance.inc"
 #include "app/QueueAcceptance.inc"
+#include "app/EngineeringAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;

@@ -20,6 +20,8 @@ mise exec -- make test-economy-ui BUILD="$b"
 mise exec -- make test-scout-ui BUILD="$b"
 # Q: queue four products, advance the third, cancel the last and observe completion.
 mise exec -- make test-queue-ui BUILD="$b"
+# E9: compare same-job progress, repair combat damage, reclaim the attacker's wreck.
+mise exec -- make test-engineering-ui BUILD="$b"
 # A: native Attack through destruction, separate from N's cancellation checks.
 mise exec -- make test-attack-ui BUILD="$b"
 # P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
@@ -49,7 +51,7 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 09 | N `UEL0105`, `UEL0201` | Supplied factory only |
 | 10 | Q reorder; N production pagination; C `[factory-advance]` | Stable IDs, cancel and completion order; replay and save/load |
 | 11 | N T2 factory; E extractor; U | Native selection transfer and income after upgrade |
-| 12 | N Assist; R `assist 46 UEL0001`; C assist, match, reclaim | Direct repair/reclaim initially unproven |
+| 12 | E9 engineering; N Assist; C assist, match, reclaim | Check work per tick, HP restoration, net stored mass minus generation and empty orders |
 | 13 | E recovery from `hud-production.commands` at 405 s | Observe HUD shortage, pause the same job, build power, resume, finish original batch |
 | 14 | S `--scout-acceptance` | Check contacts, world draws and minimap before sight, on arrival and during hidden movement |
 | 15 | A `--attack-acceptance`; N cancellation | A verifies target, attributed HP loss, kill and empty queue; compare `attack.png.hit.png` with `attack.png` |
