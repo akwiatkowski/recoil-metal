@@ -16,6 +16,7 @@ using Catch::Approx;
 #include "core/audio/Xgs.hpp"
 #include "core/audio/Xsb.hpp"
 #include "core/audio/Xwb.hpp"
+#include "support/RetailInstall.hpp"
 #include "core/sim/UnitCatalog.hpp"
 #include "core/unit/UnitDef.hpp"
 
@@ -253,8 +254,7 @@ TEST_CASE("the global settings carry category limits and silence distances") {
 }
 
 TEST_CASE("the retail UEF weapon bank names the Gauss cannon's three takes", "[corpus]") {
-    const std::filesystem::path sounds =
-        "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/sounds";
+    const auto sounds = rm::test::retailInstall() / "sounds";
     if (!std::filesystem::exists(sounds / "UELWeapon.xsb")) SKIP("retail sounds unavailable");
     const auto bank = rm::audio::loadSoundBank(sounds / "UELWeapon.xsb");
     REQUIRE(bank.has_value());
@@ -348,8 +348,7 @@ TEST_CASE("the retail UEF weapon bank names the Gauss cannon's three takes", "[c
 TEST_CASE("the retail wave banks decode: PCM in, mixer-ready cues out", "[corpus]") {
     // Gated on the retail install like every [corpus] test — the banks are loose files
     // beside gamedata, not archive members.
-    const std::filesystem::path bank{
-        "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/sounds/Explosions.xwb"};
+    const auto bank = rm::test::retailInstall() / "sounds/Explosions.xwb";
     if (!std::filesystem::exists(bank)) {
         SKIP("no retail sounds at " + bank.string());
     }

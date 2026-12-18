@@ -19,6 +19,7 @@
 #include "core/sim/Economy.hpp"
 #include "core/sim/Skirmish.hpp"
 #include "core/vfs/Vfs.hpp"
+#include "support/RetailInstall.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -29,7 +30,7 @@ using Catch::Approx;
 namespace {
 
 [[nodiscard]] std::filesystem::path gamedata() {
-    return "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/gamedata";
+    return rm::test::retailInstall() / "gamedata";
 }
 
 /// A flat field: a test about silo production is not also a test about terrain.

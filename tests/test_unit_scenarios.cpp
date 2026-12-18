@@ -13,6 +13,7 @@
 #include "core/ui/CommandPanel.hpp"
 #include "core/log/Log.hpp"
 #include "support/FxMatchers.hpp"
+#include "support/RetailInstall.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -402,9 +403,7 @@ TEST_CASE("retail engineers place naval yards in water and complete them",
 TEST_CASE("SCMP_009 engineers complete a shipyard and three AUTO MEX deposits headlessly",
           "[corpus][retail-workflows][headless-ui]") {
     const auto root = corpusRoot();
-    const char* configured = std::getenv("RM_FA_ROOT");
-    const auto install = configured ? std::filesystem::path{configured}
-        : std::filesystem::path{"/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance"};
+    const auto install = rm::test::retailInstall();
     const auto mapPath = install / "maps/SCMP_009/SCMP_009.scmap";
     if (!std::filesystem::exists(mapPath) || !std::filesystem::is_directory(root))
         SKIP("retail SCMP_009 and extracted unit corpus required");
@@ -1966,13 +1965,7 @@ TEST_CASE("every retail T1 land factory product performs its role through the ma
     }
     std::vector<rm::unitdef::UnitDef> units;
     rm::vfs::Vfs projectiles;
-    // RM_FA_ROOT mirrors the Makefile; the literal stays the machine where the
-    // drive lives.
-    const char* faRoot = std::getenv("RM_FA_ROOT");
-    const std::filesystem::path archive =
-        std::filesystem::path{faRoot != nullptr ? faRoot
-                                                : "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance"}
-        / "gamedata/projectiles.scd";
+    const auto archive = rm::test::retailInstall() / "gamedata/projectiles.scd";
     if (!std::filesystem::is_regular_file(archive)) {
         SKIP("no projectiles.scd at " + archive.string());
     }
@@ -2257,6 +2250,40 @@ TEST_CASE("a build site taken during the approach stops the engineer or joins a 
         (void)rm::app::advanceMatch(runner, finishedAt + 1, 0);
         CHECK(job.scene.store.orders()[builder.index].empty());  // the order completed with it
     }
+}
+
+TEST_CASE("an extractor upgrade does not occupy its army's commander", "[corpus][opening]") {
+    const auto root = corpusRoot();
+    if (!std::filesystem::is_directory(root)) SKIP("retail corpus unavailable");
+    Scenario job;
+    const auto acu = rm::unitbp::loadFile(root / "UEL0001/UEL0001_unit.bp");
+    const auto mex = rm::unitbp::loadFile(root / "UEB1103/UEB1103_unit.bp");
+    const auto upgrade = rm::unitbp::loadFile(root / "UEB1202/UEB1202_unit.bp");
+    const auto power = rm::unitbp::loadFile(root / "UEB1101/UEB1101_unit.bp");
+    REQUIRE(acu);
+    REQUIRE(mex);
+    REQUIRE(upgrade);
+    REQUIRE(power);
+    job.scene.roster = rm::data::Roster::build({&*power, 1}, {&power->name, 1});
+    job.scene.armies[0].faction = *rm::data::factionOf(*acu);
+    const auto commander = job.spawn(*acu, 200, 200);
+    const auto extractor = job.spawn(*mex, 300, 300);
+    const auto next = job.registerType(*upgrade);
+    auto runner = job.runner();
+    REQUIRE(rm::app::issueBuild(job.scene, extractor, 0, 0, next, {}, {}));
+    (void)rm::app::advanceMatch(runner, 0, 0);
+    REQUIRE(job.scene.building.size() == 1);
+    REQUIRE(job.scene.building.front().upgradeOf == extractor);
+
+    const std::array<rm::mapinfo::StartPosition, 1> starts{};
+    const rm::ai::World world{job.scene, job.content, job.field, starts, {}, {}};
+    rm::ai::ScriptedOpponent opponent;
+    opponent.playFor(0);
+    opponent.observe(world, {});
+    opponent.advance(1);
+    REQUIRE(opponent.drain().size() == 1);
+    CHECK(opponent.drain().front().builder == commander);
+    CHECK(opponent.drain().front().blueprint == "/units/UEB1101/UEB1101_unit.bp");
 }
 
 TEST_CASE("an extractor can queue its next tier while upgrading", "[corpus][upgrade-chain][headless-ui]") {

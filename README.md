@@ -1,6 +1,11 @@
 <!-- Generated and maintained by Claude -->
 # recoil-metal
 
+**Working on FA?** Start with the [short task handoff](docs/fa-parity-orchestration.md#one-task-at-a-time)
+and [measured baseline](docs/fa-gameplay-progress.md#p0-baseline--2026-12-18).
+Use `mise exec -- make -k baseline` with a Release build and the owned content
+configured. The replay check deliberately drops one order to test detection.
+
 The Forged Alliance runtime is a Mac-native RTS engine that reads **Recoil** and **Supreme Commander** content
 straight off disk — their maps, models, textures, unit blueprints and sound
 banks — and plays a match out of them. It draws through Metal directly instead
@@ -30,8 +35,8 @@ The BAR launcher shares `rm_foundation` with FA, not its simulation or Lua VM.
 - **Deterministic.** The sim is fixed point, proved identical at every
   optimisation level by a test. `--hash-log` writes a per-tick state hash and
   `--check-hash-log` names the tick a divergence began at.
-- **Tested.** **2,113 registered tests: 2,077 passed, 36 asset-dependent skips**
-  (2026-10-10, external retail map drive disconnected). GPU paths have runtime smoke checks,
+- **Tested.** Strict acceptance rejects skipped content and runs a separate
+  568-blueprint sanity matrix. GPU paths have runtime smoke checks,
   and parsers are tested against the
   real retail corpus — all 2034 BAR `.s3o` models and 2552 `.dds` textures.
 - **It plays.** Economy, construction, weapons, shields, aircraft, fog of war,
@@ -86,10 +91,8 @@ platform and GPU code already stays inside `src/platform` and `src/render`.
 ### Forged Alliance gameplay gaps
 
 This is a playable vertical slice, not a claim of Forged Alliance feature
-parity. The canonical [`Forged Alliance gameplay progress dashboard`](docs/fa-gameplay-progress.md)
-shows every subsystem's estimated implementation, retail-validation, and retail-analysis
-completion. Each stable subsystem ID also carries its exact next task and a copy-ready `/goal`
-prompt. The detailed evidence behind those estimates remains in
+parity. The [gameplay dashboard](docs/fa-gameplay-progress.md) separates
+measured results from historical estimates. Retail evidence remains in
 [`docs/fa-exe-analysis-plan.md`](docs/fa-exe-analysis-plan.md).
 
 ### The question it exists to answer
@@ -384,15 +387,13 @@ FA="/path/to/Supreme Commander Forged Alliance"
     --screenshot /tmp/the-fight.png 1280 720
 ```
 
-The stage times above describe the milestone-20 reference run, not a current
-hash baseline. In the 2026-09-23 700-second run, army 0 lost its commander at
-593.9s and team 1 won at 608.8s. `make verify` replays 7000 ticks against
-`docs/golden-p1.log` but diverged at tick 0 on that run;
-do not re-record the baseline without attributing that difference. The full
-CTest run also fails `the sim's arithmetic is fixed point` on float use in
-`Enhancement.hpp/.cpp`, `Combat.cpp` and `CommandAdvance.cpp` (2085/2086 pass).
-The scoped EXE-versus-implementation assessment is in
-[`docs/fa-gameplay-progress.md`](docs/fa-gameplay-progress.md).
+The stage times above describe milestone 20. In the current SCMP_009 reference,
+army 0 loses its commander at 593.9 s and team 1 wins at 608.8 s. `make verify`
+compares 7,000 ticks with `docs/golden-p1.log`. `make golden` replaces it only
+after combat, victory and an independent replay agree. Hash logs before v7
+cannot be compared with the current state fingerprint. Command logs have a
+separate format. See the [baseline](docs/fa-gameplay-progress.md#p0-baseline--2026-12-18)
+for the change in hash inputs.
 
 `--play <seconds>` is `--march` without the blanket move order — the sim runs
 and the scripted armies decide their own movement. `--armies N` takes the first

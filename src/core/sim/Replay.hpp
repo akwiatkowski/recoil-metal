@@ -22,18 +22,16 @@ namespace rm::sim {
 // behaviour, so a recorded hash log IS the oracle — and a divergence report names the tick,
 // which turns "the match played out differently" into a breakpoint.
 //
-// WHAT IS NOT HERE YET, deliberately: player commands. A replay in the full sense is a
-// command log plus a seed, and there are no commands to log — the human's clicks do not yet
-// go through a queue, and the scripted opponent decides from state rather than from input
-// (PLAN2.md P4). What a `--play` match does is already a pure function of its setup, so a
-// hash log is a complete record of it today. When commands arrive they are appended to this
-// format, and the header below is what tells an old log from a new one.
+// CommandLog carries the input stream separately. A hash-log version identifies
+// the fingerprint, not the command encoding or the save format.
 
 /// What the two runs must agree about before their hashes are worth comparing.
 struct ReplayHeader {
     /// Bumped whenever the format or the hashed field set changes, so an old log is
     /// rejected rather than compared against a hash that was never computed the same way.
-    static constexpr std::uint32_t kFormatVersion = 6;
+    /// v7 includes layer-change offsets, intel recovery and explored grids,
+    /// and the revised defeat-cleanup encoding absent from the v6 reference.
+    static constexpr std::uint32_t kFormatVersion = 7;
 
     std::uint32_t formatVersion = kFormatVersion;
 

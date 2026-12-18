@@ -1,8 +1,48 @@
 <!-- Generated and maintained by Claude -->
-# Forged Alliance parity — the orchestration prompt
+# Forged Alliance: small-task handoff
 
-A self-contained brief for a fresh session, in any harness. Paste it whole. It
-assumes no memory of previous conversations and names every file it depends on.
+## One task at a time
+
+Read the [P0 results](fa-gameplay-progress.md#p0-baseline--2026-12-18) and
+**one** numbered task below. Stop at the historical material. Search the
+[evidence ledger](fa-exe-analysis-plan.md) by exact claim ID, not whole file.
+Do not change the golden, weaken assertions or commit assets.
+
+```sh
+# On this workstation; elsewhere set this to your owned install.
+export RM_FA_ROOT='/Volumes/blue_1tb_ssd/faf/Supreme Commander Forged Alliance'
+b=build/p0-release
+mise exec -- make check-fa
+mise exec -- make build BUILD="$b"
+# Change the filter to the one on your task.
+mise exec -- "$b/rm_tests" '[fa-content],[weapon-visuals]' -r compact
+```
+
+`FA_ROOT` in `local.mk` or on the make command line overrides `RM_FA_ROOT`.
+Direct Catch runs read the environment. The extracted unit corpus is separate
+(`~/projects/llm/input/faf/units`); a skip is not a pass. Use `make -k baseline`
+under `mise exec --` with the same `BUILD` for integration, not after every edit.
+
+1. **WP-05: verify archive precedence.** Read `C-266`–`C-269`,
+   `src/core/vfs/Vfs.cpp` and `tests/test_fa_content.cpp`. Compare the first
+   match across archives other than the Lua pair and against loose files.
+   Keep the synthetic override in `tests/test_weapon_visuals.cpp` first in
+   its own mount list. Record the evidence or precise gap; do not change
+   behavior without a failing case. Filter: `[fa-content],[weapon-visuals]`.
+2. **WP-33: contact memory.** Read `C-276`, `src/core/sim/Intel.cpp` and
+   `tests/test_fa_intel.cpp`. Demonstrate that time alone must not clear a
+   still-referenced, unseen contact. Preserve confirmed death, allied reports,
+   last-reference cleanup and slot reuse. Check radar, sonar and resume.
+   Filter: `[fa-intel],[fa-persist]`. Do not change the hash or save format
+   without identifying the affected state.
+
+For a fix, start with a failing focused case. Rebuild and run its filter.
+Simulation changes also need `mise exec -- make test-replay BUILD="$b"`.
+The intentional `DIVERGED` on the shortened input is a **passing** negative
+control only at the omitted tick. Report files changed, commands, actual
+results, skips and the next unresolved question. Stop after your one task.
+
+## Historical orchestration prompt — not current instructions
 
 ---
 

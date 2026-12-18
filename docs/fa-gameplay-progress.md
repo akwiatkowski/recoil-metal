@@ -9,7 +9,132 @@ Detailed retail evidence remains canonical in
 [`fa-exe-analysis-plan.md`](fa-exe-analysis-plan.md). This dashboard summarizes that ledger; it
 does not replace its claims, addresses, counterevidence, or confirmation gate.
 
-## What remains from 100% (2026-10-21 audit; distilled 2026-12-05)
+## Start here: retail skirmish checklist
+
+**Start with [one short task](fa-parity-orchestration.md#one-task-at-a-time).**
+Use this queue instead of the percentages and `/goal` prompts in the historical
+dashboard. P0 passes; start the next retail comparison with `WP-05`.
+
+### P0 baseline — 2026-12-18
+
+**PASS on Apple Silicon, Release.** `mise exec -- make -k baseline BUILD=build/p0-release`
+runs all checks even when one fails. Set `RM_FA_ROOT` first. Use Release:
+Debug intentionally skips the 5,000-unit performance check.
+
+| Gate | Result | What it establishes |
+|---|---|---|
+| `test-sim-guards` | PASS | Seven checks; fixed-point probe identical at all five optimization settings. |
+| `test-sanity-strict` | PASS | 568 blueprint cases, zero skips. |
+| `test-content` | PASS | 2,982 JUnit case entries including sections, zero skips or failures. |
+| `test-replay` | PASS | Ten orders including factory roll-off, 900 matching ticks. Omitting the last order first diverges at its issue tick, 821. |
+| Extended replay | PASS | Another process replayed all 120 orders with 7,000 identical hashes. 331 shots, 32 losses, team 1 won at 608.8 s. Not a network or cross-platform test. |
+| `verify` | PASS | All 7,000 ticks matched the v7 reference. |
+
+Reference: idle player versus scripted opponent on `SCMP_009`, default options, 700 seconds.
+Executable and Lua archive match `ART-E001` and `ART-S007` in the
+[evidence ledger](fa-exe-analysis-plan.md). Map SHA-256:
+`562c69bb21af754e9a1ab24203e9355e2273212b5b7a7a450b21fb26d17e5002`.
+
+**Why the golden changed.** The previous log (`2c98768`) and newer builds
+both wrote v6 despite hashing different fields. In a one-tick comparison
+the first 914 input words agreed; `07a564f` added `motion.layerChangeOffset`
+before speed. Intel recovery, explored grids, fog flags and defeat cleanup also
+changed the stream. The old hash routine on current state gave `1beade352b30f501`.
+Restoring just the two commanders' old target-check deadlines (6 instead of 5
+ticks, `775ff5f`, `C-424`) recovered the historical `e0ff943433587651` exactly.
+The corrected schedule and expanded inputs produce `5852771d34f68f7a` at tick 0.
+This is a reconstruction, not a run of the old executable.
+
+The later stall was independent: `UpgradesTo` describes an available upgrade,
+not an order to spend resources immediately (`C-553`). The scripted opponent now
+orders power at 7.1 s and rolls out its first tank at 69.0 s. Never replace the
+reference just to make a mismatch disappear.
+
+### What would count as >95%?
+
+Use the [work-package inventory](fa-exe-analysis-plan.md#work-package-dashboard),
+not lines of code, number of tests or how much of the executable has been studied.
+**Proposed target: 39 of 41 behavior packages confirmed** (95.12%). `WP-04` through
+`WP-44` count once each. `WP-00` through `WP-03` are prerequisites, not points.
+Only `WP-15` (resource allocation) is currently confirmed in the ledger. That
+measures documented proof, not how much of the game works.
+
+- Count a package only after the [confirmation gate](fa-exe-analysis-plan.md#confirmation-gate):
+  compare focused tests with independent retail evidence, including order, timing,
+  failure cases and known differences. Skipped, partial and unverified work earns no credit.
+- Keep fixed point and the engine's own hashes. Compare gameplay decisions with
+  retail and hashes between **our** runs. A different algorithm is not a confirmed
+  match merely because it looks good. Name the remaining exceptions at release.
+- Also require playable matches across all four factions, land and water maps,
+  with working controls, opponents, victory, replay and mid-match resume. A
+  broken match or unexplained desync blocks release regardless of the count.
+  Report this as **skirmish package coverage**, not a percentage of every unit,
+  mod, campaign mission or the entire retail game.
+
+**What the tests already buy us:** the [sanity suite](../tests/sanity/UnitSanity.cpp#L503)
+recorded 568 passing blueprint cases in `1538335`. It checks shooting and turret
+limits against synthetic targets, not whether every unit can be built, controlled
+and used in a real match. [Command replay](../src/app/Match.cpp#L2441) already
+plays logged decisions without running the opponents again. Use it for the first
+two-process comparison; no network code is needed for that experiment.
+
+### Next comparisons after P0
+
+- [x] **Measure and repair the baseline.** The next tasks are
+  in the [small-task handoff](fa-parity-orchestration.md#one-task-at-a-time).
+- [ ] **Prove one existing feature without rewriting it.** Start with `WP-05`.
+  [VFS](../src/core/vfs/Vfs.cpp#L83) already uses first mount wins. Check
+  archive collisions beyond the Lua pair, loose files and mount order against
+  `C-266`–`C-269`. Reuse [content tests](../tests/test_fa_content.cpp#L164).
+  Record the comparison or the exact remaining blocker in the WP row.
+- [ ] **Fix one known mismatch.** `WP-33`, `C-276`: the
+  [implementation](../src/core/sim/Intel.cpp#L963) and
+  [test](../tests/test_fa_intel.cpp#L372) expire an unseen dead contact on a
+  timer. First demonstrate that time alone must not erase a still-referenced
+  blip. Check re-observation, allied confirmation, last reference, slot reuse
+  and save/resume for radar and sonar. Keep all other intel checks in scope.
+
+### Remaining work by outcome
+
+Each row names the next comparison, not a request to rebuild the subsystem.
+Close individual WPs in the ledger; the checkboxes are not the score.
+
+| Done | Work packages | What must work |
+|---|---|---|
+| [ ] | `WP-00`–`WP-03` | Pin the reference build and content hashes. Reconcile the Steam manifest, API and object lifetime evidence. Check stale handles through Lua; the [FAF driver](../src/app/FafOpponent.cpp#L173) already packs generations. |
+| [ ] | `WP-04`, `WP-43` | Replay identical input in two independent processes. Check command order, same-tick effects, RNG and state hashes through victory. Deliberately change one order and identify the first divergent tick. |
+| [ ] | `WP-05`–`WP-06`, `WP-09` | Finish the mount check above. Compare omitted vs explicit-zero blueprint fields, faction rosters, map starts, resources and scenario options from a clean install. |
+| [ ] | `WP-10`–`WP-14` | Play all factions through caps, alliances, draw and victory rules. Issue, queue, cancel, repeat, pause, rally and toggle through real controls; compare live and replay outcomes. |
+| [ ] | `WP-15`–`WP-19` | Keep `WP-15` green. Check construction health on progress increases (`C-099`), assist, capture eligibility and attached-unit transfer, wreck rebuild, reclaim and adjacency at placement boundaries. |
+| [ ] | `WP-07`–`WP-08` | Run one shipped unit and projectile through creation, waits, state changes, impact and destruction. The [task host](../src/app/ScriptHost.cpp#L33) ignores state threads; [AI scheduler tests](../tests/test_fa_lua.cpp#L1) exercise another VM. Then check hook order and which mods load in the sim vs UI. |
+| [ ] | `WP-20`–`WP-26` | Compare congestion, formations, collision order, bombing, refuel, dive, water crossings and ferry pickup from a moving carrier. Record where the path planner and planar flight still differ. Test AI `IssueDive` separately from the [player order](../tests/test_unit_scenarios.cpp#L513). |
+| [ ] | `WP-27`–`WP-32` | Compare target choice, projectile lifetime precedence, water and collision callbacks, missile interception, damage and shield overlap. Include inside/outside dome height and transported shields. |
+| [ ] | `WP-33`–`WP-37` | Finish contact memory above. Check cloak/jamming, enhancement replacement, kill credit, special abilities and terrain changes. For STUN, prove when firing and regeneration stop and resume, not just [duration parsing](../tests/test_fa_duration.cpp#L214). |
+| [ ] | `WP-38` | Compare scouting, threat, platoon orders and responses to lost intel. A completed FAF duel proves an opponent can play, not that retail AI makes those decisions. |
+| [ ] | `WP-39`–`WP-42` | Extend the [unit matrix](unit-capability-matrix.md) from T1 land to air, naval and higher tiers. Exercise production and commands through input, including overlays and advanced controls. Check visible reload/charge, effects and audio cues in matches. |
+| [ ] | `WP-44` | Save in combat, restart the app and continue against an uninterrupted run. Include queued input, AI decisions, script waits, projectiles and victory timers. [Pending input](../tests/test_fa_persist.cpp#L859) already round-trips; prove the complete session. |
+
+### Multiplayer: start after the two-process replay, outside the score
+
+- [ ] Reject mismatched engine, content, map, mods, options and seed before tick zero.
+- [ ] Run two peers on the same ordered commands, including host-issued AI orders.
+  Delay, reorder, duplicate and drop packets. Wait for missing input rather than
+  advancing different worlds. Require matching hashes or an explicit disconnect.
+- [ ] On a forced mismatch, save the first tick, recent inputs and differing
+  subsystem. Reproduce offline. Repeat across supported builds and architectures
+  before claiming cross-platform play. Add FAF lobby/ICE integration afterward.
+
+Keep improvements separate: better pathfinding or flight, new AI, visual polish
+and Linux support are not evidence of retail behavior. Campaign and retail wire
+compatibility are [outside the agreed scope](fa-exe-analysis-plan.md#scope-and-rules).
+
+## Historical dashboard and goal prompts
+
+Everything below is dated background. In particular, the old score table omits
+`FA-SIM` even though its goal exists. Do not average those rows or treat an old
+failure as current without a matching run.
+
+### What remained at the 2026-10-21 audit (distilled 2026-12-05)
 
 Gate: 2,491/2,491 green on a clean tree (2026-10-21). ~240 behavior slices
 landed since the per-row percentages below were written, so every row score in

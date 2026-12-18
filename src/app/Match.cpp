@@ -1052,22 +1052,17 @@ void ScriptedOpponent::advance(rm::TickIndex tick) {
     const rm::sim::Army& army = scene.armies[static_cast<std::size_t>(army_)];
     const rm::app::Standing standing = rm::app::standingFor(scene, army_);
 
-    // What is being paid for right now, split by who builds it: the commander
-    // owns structures, the factory owns tanks.
-    bool structureUnderway = false;
-    bool tankUnderway = false;
-    for (const rm::sim::Construction& work : scene.building) {
-        if (work.armyIndex != army_ || work.finished()) {
-            continue;
-        }
-        (rm::app::buildableDef(scene, work.blueprintIndex).isMobile() ? tankUnderway
-                                                                     : structureUnderway) = true;
-    }
-
+    // A structure can pay for its own upgrade while the commander builds
+    // elsewhere. Only work on the selected builder occupies that builder.
+    const auto busy = [&](rm::sim::UnitId builder) {
+        return std::ranges::any_of(scene.building, [builder](const auto& work) {
+            return work.builder == builder && !work.finished();
+        });
+    };
     const rm::sim::ArmyView view{
         .commanderAlive = standing.commanderAlive,
-        .commanderBusy = structureUnderway,
-        .factoryBusy = tankUnderway,
+        .commanderBusy = busy(standing.commander),
+        .factoryBusy = busy(standing.factory),
         .extractorsStanding = standing.extractors,
         .powerGeneratorsStanding = standing.powerGenerators,
         .factoriesStanding = standing.factories,
@@ -2137,42 +2132,6 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
                 .amount = work.cost.mass,
                 .at = work.position,
             });
-            // `C-190`: `CUnitMobileBuildTask` state 4 ends by issuing
-            // `UNITCOMMAND_Upgrade` to the unit it just built when the ordered
-            // blueprint's `+0x1ec` is nonzero — the build-then-upgrade chain.
-            // Bounded to what the claim says: a mobile builder's placed
-            // structure whose blueprint names a successor gets the upgrade
-            // order on completion. Upgrades themselves and factory products
-            // are different task types and do not chain.
-            if (!work.isUpgrade()) {
-                const rm::unitdef::UnitDef& built =
-                    buildableDef(scene, work.blueprintIndex);
-                const rm::unitdef::UnitDef* founder =
-                    scene.store.alive(work.builder)
-                        ? scene.catalog.def(scene.store.typeAt(work.builder.index))
-                        : nullptr;
-                if (!built.upgradesTo.empty() && founder != nullptr
-                    && founder->isMobile()) {
-                    if (const std::optional<rm::data::RosterEntry> next =
-                            scene.roster.byId(built.upgradesTo)) {
-                        if (const auto type =
-                                resolveBuildable(scene, runner.content, next->path())) {
-                            (void)submitCommand(scene, rm::sim::CommandIssue{
-                                .tick = static_cast<rm::TickIndex>(tickIndex),
-                                .phase = rm::sim::CommandPhase::PostSpawn,
-                                .source = static_cast<rm::CommandSource>(
-                                    playerDriving(scene, work.armyIndex)),
-                                .player = playerDriving(scene, work.armyIndex),
-                                .kind = rm::sim::CommandKind::Build,
-                                .units = {*spawned},
-                                .targetX = work.position[0],
-                                .targetZ = work.position[2],
-                                .buildType = *type,
-                            });
-                        }
-                    }
-                }
-            }
         }
         // `C-261`'s crab-egg hatch, retail's `cybranunits.lua:355-400`: a
         // `CConstructionEggUnit` — the Megalith's FACTORY+STRUCTURE product —

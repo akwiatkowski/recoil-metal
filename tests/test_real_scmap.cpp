@@ -6,7 +6,8 @@
 // external drive, so these tests SKIP rather than fail when it is not mounted.
 //
 // The corpus is the stock maps of a retail Steam install:
-//   /Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/maps/SCMP_0NN/
+//   $RM_FA_ROOT/maps/SCMP_0NN/
+#include "support/RetailInstall.hpp"
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -29,8 +30,7 @@ using Catch::Approx;
 
 namespace {
 
-constexpr const char* kCorpusRoot =
-    "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/maps";
+const auto kCorpusRoot = rm::test::retailInstall() / "maps";
 
 [[nodiscard]] std::vector<std::filesystem::path> corpus() {
     std::vector<std::filesystem::path> maps;
@@ -888,7 +888,7 @@ TEST_CASE("every stock map annotates itself with mass deposits", "[corpus]") {
     // are the fact: a reader that silently found none would still pass a range check.
     const std::vector<std::filesystem::path> maps = corpus();
     if (maps.empty()) {
-        SKIP(std::string{"no Supreme Commander map corpus at "} + kCorpusRoot);
+        SKIP("no Supreme Commander map corpus at " + kCorpusRoot.string());
     }
 
     std::size_t mapsWithMass = 0;

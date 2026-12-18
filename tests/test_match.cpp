@@ -1261,12 +1261,8 @@ TEST_CASE("a commander that built a factory still assists its upgrade") {
     CHECK(upgrade->builder == factoryId);
     CHECK(rm::sim::magToFloat(upgrade->assistPerTick) > 0.0f);
 }
-TEST_CASE("C-190: a mobile-built structure chains into its authored upgrade") {
-    // `CUnitMobileBuildTask` state 4 ends by issuing `UNITCOMMAND_Upgrade` to
-    // the unit it just built when the ordered blueprint's `+0x1ec` is nonzero
-    // — the build-then-upgrade chain. Here: a MOBILE engineer founds a T1
-    // point defence whose blueprint names its T2 successor, and completion
-    // issues the upgrade order onto the risen structure by itself.
+TEST_CASE("C-190: a structure with UpgradesTo waits for an explicit upgrade order") {
+    // C-215: General.UpgradesTo describes a choice, not a queued order.
     const rm::HeightField field = flatField();
     rm::app::UnitScene scene;
     scene.armies = rm::sim::freeForAll(1);
@@ -1324,7 +1320,7 @@ TEST_CASE("C-190: a mobile-built structure chains into its authored upgrade") {
     scene.setPathForType(pd2Type, kPd2Path);
     scene.typeForBlueprint.emplace(kPd2Path, pd2Type);
 
-    // The roster seam the chain reads: `byId` over the built successor id.
+    // Include the successor in the roster so an unwanted order could actually run.
     scene.roster = rm::data::Roster::build(
         std::vector<rm::unitdef::UnitDef>{engineer, pd1, pd2},
         std::vector<std::string>{"TEST_ENG", "TEST_PD1", "TEST_PD2"});
@@ -1360,19 +1356,15 @@ TEST_CASE("C-190: a mobile-built structure chains into its authored upgrade") {
         }
     }
     REQUIRE(scene.store.alive(risen));
-    // The chain issues into the PostSpawn phase, so it lands on the queue on
-    // the next dispatch: one more tick, then the risen structure carries a
-    // Build order for its authored successor with no further input.
+    CHECK(scene.commands.size() == 1);
+    CHECK(scene.store.orders()[risen.index].empty());
+    REQUIRE(rm::app::issueBuild(scene, risen, 0, static_cast<rm::TickIndex>(now), pd2Type,
+                                rm::sim::fxFromFloat(200.0f), rm::sim::fxFromFloat(200.0f)));
     (void)rm::app::advanceMatch(runner, now, 0.0f);
-    const rm::sim::CommandQueue& queue = scene.store.orders()[risen.index];
-    bool chained = false;
-    for (const auto& entry : queue.entries()) {
-        if (entry.kind() == rm::sim::CommandKind::Build
-            && entry.buildType() == pd2Type) {
-            chained = true;
-        }
-    }
-    CHECK(chained);
+    REQUIRE(scene.commands.size() == 2);
+    REQUIRE_FALSE(scene.building.empty());
+    CHECK(scene.building.back().upgradeOf == risen);
+    CHECK(scene.building.back().blueprintIndex == pd2Type);
 }
 
 

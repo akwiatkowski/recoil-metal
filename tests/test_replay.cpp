@@ -109,6 +109,21 @@ TEST_CASE("a log from a different format version is refused") {
     REQUIRE(d.incomparable);
 }
 
+TEST_CASE("old v6 fingerprints are rejected before comparing simulation ticks") {
+    // First tick of the pre-expansion SCMP_009 reference (2c98768).
+    const TempPath path{"rm_replay_v6.log"};
+    {
+        std::FILE* f = std::fopen(path.get().c_str(), "w");
+        REQUIRE(f != nullptr);
+        std::fputs("recoil-metal hash log\nversion 6\nticks-per-second 10\n"
+                   "widths 4148482222444\ntick-count 1\ne0ff943433587651\n", f);
+        std::fclose(f);
+    }
+    const auto read = rm::sim::readHashLog(path.get());
+    REQUIRE_FALSE(read.has_value());
+    CHECK(read.error().code == rm::sim::ReplayError::Code::BadVersion);
+}
+
 TEST_CASE("comparable headers compare clean") {
     const rm::sim::Divergence d = compareHeaders(header(), header());
     REQUIRE_FALSE(d.incomparable);

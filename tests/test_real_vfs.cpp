@@ -13,6 +13,7 @@
 #include "core/model/BuilderAim.hpp"
 #include "core/unit/UnitBlueprint.hpp"
 #include "core/vfs/Vfs.hpp"
+#include "support/RetailInstall.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -25,7 +26,7 @@ namespace {
 /// The retail install's gamedata directory. An external drive, so absence is
 /// ordinary and these SKIP rather than fail.
 [[nodiscard]] std::filesystem::path gamedata() {
-    return "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/gamedata";
+    return rm::test::retailInstall() / "gamedata";
 }
 
 } // namespace

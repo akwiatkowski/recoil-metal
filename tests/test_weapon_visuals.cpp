@@ -8,6 +8,7 @@
 #include "app/Scene.hpp"
 #include "app/SceneBuild.hpp"
 #include "app/FafAi.hpp"
+#include "support/RetailInstall.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <filesystem>
@@ -15,15 +16,21 @@
 #include <cmath>
 #include <algorithm>
 
+static void mountRetailWeaponArchives(rm::vfs::Vfs& content) {
+    const auto root = rm::test::retailInstall() / "gamedata";
+    if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
+    // First mount wins: lua.scd's Projectile.lua must precede the mohodata.scd stub.
+    for (const char* archive : {"effects.scd", "lua.scd", "meshes.scd", "mohodata.scd",
+                                "projectiles.scd", "textures.scd", "units.scd"})
+        REQUIRE(content.mountArchive(root / archive));
+}
+
 TEST_CASE("authored muzzle flashes live in ticks, not seconds", "[corpus][weapon-visuals]") {
     // LifetimeCurve keys are on the content's 10 Hz clock like the Lifetime and
     // Repeattime scalars beside them. Read raw, the Titan's authored 0.1-0.2s
     // glints become 1-2s lamps that hide the turret traverse — the visible bug.
-    const std::filesystem::path root = "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/gamedata";
-    if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
     rm::vfs::Vfs content;
-    for (const char* a : {"effects.scd","textures.scd","projectiles.scd","mohodata.scd","lua.scd","units.scd","meshes.scd"})
-        REQUIRE(content.mountArchive(root / a));
+    mountRetailWeaponArchives(content);
     auto visuals = rm::loadWeaponVisuals(content);
 
     rm::CombatEffectState effects;
@@ -38,16 +45,8 @@ TEST_CASE("authored muzzle flashes live in ticks, not seconds", "[corpus][weapon
 }
 
 TEST_CASE("retail weapons resolve distinct textured bolts and beam strips", "[corpus][weapon-visuals]") {
-    const std::filesystem::path root = "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/gamedata";
-    if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
     rm::vfs::Vfs content;
-    REQUIRE(content.mountArchive(root / "effects.scd"));
-    REQUIRE(content.mountArchive(root / "textures.scd"));
-    REQUIRE(content.mountArchive(root / "projectiles.scd"));
-    REQUIRE(content.mountArchive(root / "mohodata.scd"));
-    REQUIRE(content.mountArchive(root / "lua.scd"));
-    REQUIRE(content.mountArchive(root / "units.scd"));
-    REQUIRE(content.mountArchive(root / "meshes.scd")); // shared projectile mesh blueprints
+    mountRetailWeaponArchives(content);
     auto visuals = rm::loadWeaponVisuals(content);
     REQUIRE_FALSE(visuals.find("UEL0201:MainGun#FxMuzzleFlash").empty());
     REQUIRE_FALSE(visuals.find("XSL0001:ChronotronCannon#FxMuzzleFlash").empty());
@@ -261,8 +260,8 @@ TEST_CASE("retail weapons resolve distinct textured bolts and beam strips", "[co
     CHECK(strip->material < visuals.materials.size());
     CHECK(visuals.find("urb2301:maingun").size() == visuals.find(beam.visualId).size());
 
-    // A mod changes the original declaration, not a C++ weapon-name lookup table.
-    // Reuse retail class imports and emitter assets; only the override is synthetic.
+    // Replace both retail TGaussCannonPolyTrail entries with one synthetic script override.
+    CHECK(visuals.find("/projectiles/TDFGauss01/TDFGauss01_proj.bp").size() == 2);
     const auto overlay = std::filesystem::temp_directory_path() / "rm_weapon_visual_override";
     const auto script = overlay / "projectiles/tdfgauss01/tdfgauss01_script.lua";
     std::filesystem::create_directories(script.parent_path());
@@ -273,7 +272,9 @@ TEST_CASE("retail weapons resolve distinct textured bolts and beam strips", "[co
                 "TypeClass = Class(Parent) { PolyTrails = {"
                 "'/effects/emitters/microwave_laser_beam_01_emit.bp'} }\n";
     }
+    content = rm::vfs::Vfs{};
     content.mountDirectory(overlay);
+    mountRetailWeaponArchives(content);
     const auto modified = rm::loadWeaponVisuals(content);
     std::filesystem::remove_all(overlay);
     const auto replacement = modified.find("/projectiles/tdfgauss01/tdfgauss01_proj.bp");
@@ -302,7 +303,7 @@ TEST_CASE("legacy Lua permits a numeric literal adjacent to then", "[weapon-visu
 }
 
 TEST_CASE("retail distortion ring retains its refraction and world-plane geometry", "[weapon-visuals][corpus]") {
-    const std::filesystem::path root = "/Volumes/Samsung_T5/faf/Supreme Commander Forged Alliance/gamedata";
+    const auto root = rm::test::retailInstall() / "gamedata";
     if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
     rm::vfs::Vfs content;
     REQUIRE(content.mountArchive(root / "effects.scd"));

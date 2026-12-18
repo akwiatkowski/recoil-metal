@@ -113,6 +113,8 @@ help:
 	@echo '  test            the fast suite — everything except the per-unit sanity matrix'
 	@echo '  test-sanity     the per-unit sanity matrix — one file per blueprint (slow)'
 	@echo '  test-content    strict content acceptance — no skips allowed'
+	@echo '  baseline        strict content, unit sanity, sim guards, replay and golden (use -k)'
+	@echo '  test-replay     short live/recorded match and one deliberately omitted order'
 	@echo '  verify          replay the golden match — MATCH, or the tick it broke'
 	@echo '  golden          re-record it (only when the change was meant to alter the match)'
 	@echo '  ai              fetch the vendored AI corpora at their pins (FORCE=1 to re-fetch)'
@@ -176,6 +178,23 @@ configure:
 build:
 	@test -f $(BUILD)/CMakeCache.txt || $(MAKE) configure
 	mise exec -- cmake --build $(BUILD) -- -j $$(($(shell sysctl -n hw.ncpu) - 2))
+
+# Pass the same install to Catch, including a local.mk or command-line override.
+test test-content: export RM_FA_ROOT := $(FA_ROOT)
+
+.PHONY: baseline test-replay test-sim-guards test-sanity-strict
+baseline: test-sim-guards test-content test-sanity-strict test-replay verify
+
+test-sim-guards:
+	@set -e; for check in sim_boundary no_sim_globals fx_optimisation no_tick_literals \
+	    no_sim_floats one_order_path sim_is_headless; do tools/check_$$check.sh; done
+
+# CTest can report success when the entire blueprint corpus was skipped.
+test-sanity-strict: build
+	mise exec -- python3 tools/content_acceptance.py --binary $(BUILD)/rm_unit_sanity
+
+test-replay: build check-fa
+	mise exec -- bash tools/check_replay.sh "$(BIN)" "$(FA_MAP)" "$(FA_ROOT)/gamedata"
 
 test: build
 	mise exec -- ctest --test-dir $(BUILD) --output-on-failure -LE sanity
@@ -482,10 +501,8 @@ battle: build check-fa
 # `golden` re-records it. Only run that when the change was MEANT to alter the match, and
 # say so in the commit: re-baselining silently is how a gate stops being one.
 GOLDEN      ?= docs/golden-p1.log
-# 700, up from 520. The golden match must cover a DECIDED match — a fingerprint of a fight
-# still in progress is a weaker artifact — and P3.3 lengthened it: army 1 is Aeon and now builds
-# Aeon units rather than UEF ones, whose stats differ, so the win lands at 644.9s instead of
-# 502.1s.
+# SCMP_009: team 1 wins at 608.8 s. Keep the 700 s window for the
+# post-victory state too; a stalemate must never become the reference.
 GOLDEN_SECS ?= 700
 # A screenshot is how the app stays headless — without one it opens a window and waits.
 # Small and thrown away; the run is here for the hashes, not the picture.
@@ -494,12 +511,19 @@ GOLDEN_RUN   = "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --play $(GOLDEN_SEC
                --screenshot $(GOLDEN_SHOT) 320 240
 
 verify: build check-fa
-	@output="$$( $(BIN) $(GOLDEN_RUN) --check-hash-log $(GOLDEN) )" && \
-	  printf '%s\n' "$$output" | grep -E '^determinism: MATCH '
+	@$(BIN) $(GOLDEN_RUN) --check-hash-log "$(GOLDEN)" >"$(BUILD)/verify.log"
+	@awk '/^determinism:/ {print} /^determinism: MATCH / {ok=1} END {exit !ok}' "$(BUILD)/verify.log"
 
 golden: build check-fa
-	@output="$$( $(BIN) $(GOLDEN_RUN) --hash-log $(GOLDEN) )" && \
-	  printf '%s\n' "$$output" | grep -E '^determinism: [0-9]+ tick hashes written '
+	@set -eu; out=$$(mktemp -d "$(BUILD)/golden.XXXXXX"); \
+	  echo "Golden evidence: $$out"; \
+	  $(BIN) $(GOLDEN_RUN) --hash-log "$$out/live.hash" --command-log "$$out/orders" >"$$out/live.log"; \
+	  grep -E '^combat: [1-9][0-9]* shots fired' "$$out/live.log" && \
+	    grep -E ' team [0-9]+ WINS$$' "$$out/live.log" || \
+	    { echo 'Refusing a golden without combat and victory' >&2; exit 1; }; \
+	  $(BIN) $(GOLDEN_RUN) --replay-commands "$$out/orders" --check-hash-log "$$out/live.hash" >"$$out/replay.log"; \
+	  grep '^determinism: MATCH ' "$$out/replay.log"; \
+	  mv "$$out/live.hash" "$(GOLDEN)"
 
 # Milestone 20's match: a duel against the scripted opponent, played from spawn.
 # Deterministic, so SECONDS picks the stage of the SAME match: 12 the first
