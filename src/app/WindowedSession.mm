@@ -1,4 +1,5 @@
 #include "app/RunShared.hpp"
+#include "app/DamageEffects.hpp"
 
 #include "core/log/Log.hpp"
 
@@ -2296,14 +2297,7 @@ int runWindowed(const Session& session) {
                 rm::advanceParticles(combatParticles, gAppTickRate.secondsPerTick());
                 rm::emitCombatEffects(combatParticles, visibleEvents, &units.weaponVisuals,
                     &units.combatEffectState, gAppTickRate.secondsPerTick(),
-                    [&units](rm::sim::UnitId id) {
-                        if (id.index < units.store.slotCount()
-                            && units.store.idAt(id.index).generation == id.generation) {
-                            return rm::sim::fxToFloat(
-                                units.store.motion()[id.index].radiusElmos);
-                        }
-                        return 2.0f;
-                    },
+                    [&report](rm::sim::UnitId id) { return rm::app::deathRadius(report, id); },
                     [&units](rm::sim::UnitId id, std::string_view key) {
                         return rm::app::shotClassOf(units, id, key);
                     },
@@ -2312,6 +2306,7 @@ int runWindowed(const Session& session) {
                     },
                     &eyeElmos, units.waterLevelForEffects());
                 visibleEvents.resize(audibleEvents);
+                units.emitUnitEffects(combatParticles, map->field);
 
                 // ...and as SOUND, from the same per-tick queue for the same reason. The
                 // listener rides the camera every tick, so panning follows the view.

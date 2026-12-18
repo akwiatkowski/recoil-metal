@@ -55,13 +55,12 @@ struct CombatBeam {
     std::uint8_t muzzleIndex = 0;
 };
 
-/// A death still smoking: position, corpse size, and age. Ticks exhale one puff
-/// each until the duration runs out, so a kill builds a column instead of a
-/// single puff that was already gone. Capped — a hundred-kill battle keeps the
-/// youngest sixteen columns and lets the oldest go.
+/// A wreck's smoke and secondary blasts run on their own clock. Keep only the
+/// youngest sixteen in a mass kill; airborne fragments age independently.
 struct DeathPlume {
     std::array<float,3> at{};
     float radius = 2.0f;
+    float angle = 0.0f;
     float age = 0.0f;
 };
 inline constexpr float kPlumeDurationSeconds = 2.0f;
@@ -122,7 +121,7 @@ enum class ShotClass : std::uint8_t {
 /// no visual (construction and the rest) earn nothing.
 ///
 /// `unitRadius` answers a corpse's collision radius in elmos for UnitDestroyed; the
-/// caller reads it from the dead slot, which outlives the unit. Absent, deaths fall
+/// caller reads it from this tick's death report. Absent, deaths fall
 /// back to tank scale rather than skipping the burst — a silent death reads as a bug.
 ///
 /// `shotClass` answers a WeaponFired's class for the fallback flash — the caller

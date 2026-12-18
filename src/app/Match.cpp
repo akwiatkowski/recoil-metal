@@ -3,6 +3,7 @@
 #include "core/scene/CombatEffects.hpp"
 #include "core/scene/ProjectileFx.hpp"
 
+#include "app/DamageEffects.hpp"
 #include "app/FafAi.hpp"
 #include "app/FafOpponent.hpp"
 #include "app/MotionTrace.hpp"
@@ -2809,19 +2810,9 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         std::vector<rm::sim::Event> visualEvents;
         for (const auto& event : scene.events.all()) visualEvents.push_back(scene.combatVisualEvent(event));
         scene.appendLinkedFlashes(visualEvents);
-        // The corpse's size for death bursts, read from its slot: motion persists
-        // past death the way the kill ledger's type does, trusted only while the
-        // slot still holds the corpse (generation match — a recycled slot belongs
-        // to someone else's unit now).
-        const auto corpseRadius = [&scene](rm::sim::UnitId id) {
-            if (id.index < scene.store.slotCount()
-                && scene.store.idAt(id.index).generation == id.generation) {
-                return rm::sim::fxToFloat(scene.store.motion()[id.index].radiusElmos);
-            }
-            return 2.0f;
-        };
         rm::emitCombatEffects(dust, visualEvents, &scene.weaponVisuals,
-            &scene.combatEffectState, kTickSeconds, corpseRadius,
+            &scene.combatEffectState, kTickSeconds,
+            [&report](rm::sim::UnitId id) { return rm::app::deathRadius(report, id); },
             [&scene](rm::sim::UnitId id, std::string_view key) {
                 return rm::app::shotClassOf(scene, id, key);
             },
@@ -2829,6 +2820,7 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
                 return scene.terrainTypeGrid.at(x, z);
             },
             nullptr, scene.waterLevelForEffects());
+        scene.emitUnitEffects(dust, field);
         rm::emitProjectileTrails(dust, scene.projectiles, &scene.weaponVisuals, kTickSeconds);
         scene.projectileTrails.update(scene.projectiles, scene.weaponVisuals, kTickSeconds,
             [&](const rm::sim::Projectile& shot) {

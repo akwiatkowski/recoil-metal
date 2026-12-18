@@ -1,5 +1,8 @@
 #include "app/Scene.hpp"
+#include "app/AircraftEffects.hpp"
 #include "app/SceneBuild.hpp"
+#include "app/DamageEffects.hpp"
+#include "app/NavalEffects.hpp"
 
 #include "core/unit/UnitBlueprint.hpp"
 #include "core/log/Log.hpp"
@@ -182,6 +185,24 @@ void UnitScene::logTrialAlignment() const {
                 shot.unit.index, shot.unit.generation, shot.visualId.c_str(),
                 degrees.error(), tick, shot.visualWeaponIndex);
         }
+    }
+}
+
+// One visible-unit pass per simulation tick, shared by captures and the live
+// window. Spawn effects only for known contacts, not just visible ground.
+void UnitScene::emitUnitEffects(std::vector<rm::Particle>& out, const rm::HeightField& field) {
+    for (const auto& unit : snapshotCurrent.units) {
+        if (out.size() >= rm::kMaxParticles) break;
+        const auto batch = batchOf(unit.type);
+        if (batch >= batches.size() || !batches[batch].model || !visibleToViewer(unit.id)) continue;
+        const auto* def = catalog.def(unit.type);
+        if (!def) continue;
+        const auto& model = *batches[batch].model;
+        emitDamageEffects(out, *this, unit.id, *def, model, field, snapshotCurrent.tick);
+        if (def->canFly)
+            emitAircraftEffects(out, *this, unit.id, *def, model, field, snapshotCurrent.tick);
+        if (hasWater)
+            emitNavalEffects(out, *this, unit.id, *def, model, field, snapshotCurrent.tick);
     }
 }
 

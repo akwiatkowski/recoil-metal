@@ -41,8 +41,7 @@ inline constexpr float kPuffSize = 5.0f;
 inline constexpr float kSparkLifetime = 0.12f;
 inline constexpr float kSparkSize = 4.0f;
 
-/// The death burst: a white flash, an orange fireball, two smoke puffs and three
-/// sparks, all scaled by the corpse's collision radius. A death with no other visual
+/// The initial flash, fireball, smoke and flying fragments. A death with no other visual
 /// is the common case (most units have no authored death weapon), and silence there
 /// reads as a bug — every kill should bloom on screen the way retail's do.
 ///
@@ -51,6 +50,37 @@ inline constexpr float kDeathFallbackRadius = 2.0f;
 inline constexpr float kDeathFlashLifetime = 0.15f;
 inline constexpr float kDeathFireLifetime = 0.45f;
 inline constexpr float kDeathSmokeLifetime = 2.5f;
+inline constexpr float kPlumePuffsPerSecond = 10.0f;
+inline constexpr float kGoldenAngle = 2.39996323f;
+
+// Successive bursts start at the wreck, not at the rising head of the column.
+void emitDeathPuff(std::vector<Particle>& into, const DeathPlume& plume, int puff) {
+    const float age = static_cast<float>(puff) / kPlumePuffsPerSecond;
+    const float heat = 1.0f - age / kPlumeDurationSeconds;
+    const float angle = plume.angle + static_cast<float>(puff) * kGoldenAngle;
+    const float spread = plume.radius * 0.55f;
+    const std::array<float, 3> origin{plume.at[0] + spread * std::cos(angle),
+                                      plume.at[1] + plume.radius * 0.25f,
+                                      plume.at[2] + spread * std::sin(angle)};
+    const float alpha = 0.18f + heat * 0.38f;
+    const float grey = alpha * (0.40f - 0.25f * heat);
+    into.push_back(Particle{
+        .origin = origin,
+        .velocity = {1.5f, 7.0f + heat * plume.radius, -0.7f},
+        .lifetime = 1.4f + heat,
+        .colour = {grey, grey * 0.95f, grey * 0.9f, alpha},
+        .size = 1.4f * plume.radius, .growth = 2.0f * plume.radius,
+    });
+    if ((puff == 4 && plume.radius >= 3.0f) || (puff == 8 && plume.radius >= 7.0f)) {
+        into.push_back(Particle{
+            .origin = origin, .age = 0.04f,
+            .velocity = {0.0f, 5.0f, 0.0f}, .lifetime = 0.35f,
+            .colour = {1.0f, 0.42f, 0.09f, 0.0f},
+            .size = 2.0f * heat * plume.radius, .growth = 3.0f * plume.radius,
+        });
+    }
+}
+
 [[nodiscard]] std::array<float, 3> atOf(const sim::Event& event) {
     return {sim::fxToFloat(event.at[0]), sim::fxToFloat(event.at[1]),
             sim::fxToFloat(event.at[2])};
@@ -420,14 +450,15 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
         }
         case sim::EventKind::UnitDestroyed: {
             const std::array<float, 3> at = atOf(event);
-            const float radius =
-                unitRadius ? std::max(0.5f, unitRadius(event.unit)) : kDeathFallbackRadius;
-            const float flash = std::clamp(3.0f * radius, 6.0f, 36.0f);
-            const float fire = std::clamp(2.0f * radius, 4.0f, 24.0f);
-            const float smoke = std::clamp(2.5f * radius, 5.0f, 30.0f);
+            const float radius = unitRadius ? std::clamp(unitRadius(event.unit), 2.0f, 12.0f)
+                                            : kDeathFallbackRadius;
+            const float flash = 3.0f * radius;
+            const float fire = 2.0f * radius;
+            const float smoke = 2.5f * radius;
             into.push_back(Particle{
                 .origin = at,
-                .age = 0.0f,
+                // Start past the shader's fade-in, or a flash shorter than one tick vanishes.
+                .age = kDeathFlashLifetime * 0.15f,
                 .velocity = {0.0f, 0.0f, 0.0f},
                 .lifetime = kDeathFlashLifetime,
                 .colour = {1.0f, 0.95f, 0.8f, 0.0f},
@@ -466,14 +497,28 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     .size = kSparkSize,
                 });
             }
-            // The column: this death keeps exhaling smoke for two seconds. Capped —
-            // without state there is nowhere to keep it, and with sixteen slots a
-            // hundred-kill battle keeps the youngest columns.
+            // A submerged kill still flashes, but no burning debris or smoke column.
+            if (waterLevelElmos && at[1] < *waterLevelElmos) break;
+            const float angle = static_cast<float>(event.unit.index % 256u) * kGoldenAngle;
+            const int fragments = 4 + static_cast<int>(radius * 0.5f);
+            for (int i = 0; i < fragments; ++i) {
+                const float bearing = angle + static_cast<float>(i) * kGoldenAngle;
+                const float speed = 7.0f + radius + static_cast<float>(i % 3) * 3.0f;
+                into.push_back(Particle{
+                    .origin = {at[0], at[1] + radius * 0.25f, at[2]},
+                    .velocity = {speed * std::cos(bearing), 12.0f + 2.5f * static_cast<float>(i % 5),
+                                 speed * std::sin(bearing)},
+                    .lifetime = 1.1f,
+                    .colour = {0.12f, 0.075f, 0.04f, 0.95f},
+                    .size = 0.7f + 0.18f * radius,
+                    .acceleration = {0.0f, -40.0f, 0.0f},
+                });
+            }
             if (state != nullptr) {
                 if (state->plumes.size() >= kMaxPlumes) {
                     state->plumes.erase(state->plumes.begin());
                 }
-                state->plumes.push_back(DeathPlume{.at = at, .radius = radius});
+                state->plumes.push_back(DeathPlume{.at = at, .radius = radius, .angle = angle});
             }
             break;
         }
@@ -534,31 +579,15 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
         });
     }
 
-    // Death columns, independent of authored visuals: a column is procedural
-    // smoke whether or not the unit had a death weapon. Each living plume
-    // exhales one puff a call, rising as it ages so the column builds upward;
-    // the seed fans successive puffs so they do not stack into a pole.
+    // Count crossed intervals: at 5 Hz release two puffs per tick, at 50 Hz one in five.
     if (state != nullptr) {
         for (DeathPlume& plume : state->plumes) {
-            plume.age += seconds;
-            if (plume.age >= kPlumeDurationSeconds) {
-                continue;
+            const int before = static_cast<int>(std::lround(plume.age * kPlumePuffsPerSecond));
+            plume.age = std::min(plume.age + seconds, kPlumeDurationSeconds);
+            const int after = static_cast<int>(std::lround(plume.age * kPlumePuffsPerSecond));
+            for (int puff = before + 1; puff <= after; ++puff) {
+                emitDeathPuff(into, plume, puff);
             }
-            const std::uint32_t seed = ++state->seed;
-            const float fan = static_cast<float>(seed * 2654435761u % 1000) / 1000.0f - 0.5f;
-            const float rise = plume.age * 9.0f;
-            const float size = std::clamp(2.5f * plume.radius * (0.6f + plume.age * 0.4f),
-                                          5.0f, 30.0f);
-            into.push_back(Particle{
-                .origin = {plume.at[0] + fan * plume.radius,
-                           plume.at[1] + rise,
-                           plume.at[2] - fan * plume.radius},
-                .age = 0.0f,
-                .velocity = {0.0f, 9.0f, 0.0f},
-                .lifetime = kDeathSmokeLifetime,
-                .colour = {0.22f, 0.20f, 0.18f, 0.55f},
-                .size = size,
-            });
         }
         std::erase_if(state->plumes, [](const DeathPlume& plume) {
             return plume.age >= kPlumeDurationSeconds;

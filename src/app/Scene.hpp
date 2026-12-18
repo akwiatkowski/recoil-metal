@@ -372,6 +372,7 @@ struct UnitScene {
     /// Pose the most recent emission on a frame copy, never on the simulation
     /// event or the persistent particle pool. Call after gatherForDrawing.
     void poseCombatParticles(std::span<rm::Particle> frame) const;
+    void emitUnitEffects(std::vector<rm::Particle>& out, const rm::HeightField& field);
 
     void updateCombatAttachments() {
         std::erase_if(combatEffectState.bursts, [&](const auto& emitter) {

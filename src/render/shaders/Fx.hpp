@@ -72,7 +72,7 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
     // Where it is now. The whole of the simulation, and it costs one multiply-add
     // per axis rather than a per-frame pass over the buffer on the CPU.
     float3 world = float3(p.origin) + float3(p.velocity) * t
-                       + float3(0.0, -0.5 * kDustSettle * t * t, 0.0);
+                       + 0.5 * (float3(p.acceleration) - float3(0.0, kDustSettle, 0.0)) * t * t;
 
     const float life = max(p.lifetime, 1e-4);
     const float remaining = saturate(1.0 - t / life);
