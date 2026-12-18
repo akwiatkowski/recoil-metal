@@ -208,6 +208,142 @@ TEST_CASE("the Titan's coarse mesh aims without a muzzle", "[slice][turret][lod]
     CHECK(rig.recoilFlags.empty());
 }
 
+TEST_CASE("LOD holds through zoom jitter without losing or duplicating a selection", "[slice][lod]") {
+    rm::app::UnitScene scene;
+    scene.batches.resize(2);
+    scene.setBatchForType(0, 0);
+    scene.lodOfType[0] = {.batch = 1, .cutoffElmos = 100.0f};
+    std::array<rm::sim::UnitId, 8> squad;
+    for (auto& id : squad) id = scene.store.spawn({});
+    scene.publish(0);
+
+    const auto zoom = [&](float distance) {
+        const std::array<float, 3> eye{0, distance, 0};
+        scene.gatherForDrawing(1.0f, &eye);
+        REQUIRE(scene.batches[0].instances.size() + scene.batches[1].instances.size()
+                == squad.size());
+        for (const auto id : squad) {
+            const auto drawn = scene.drawnAt(id);
+            REQUIRE(drawn);
+            CHECK(scene.unitDrawnAt(drawn->batch, drawn->instance) == id);
+        }
+    };
+    zoom(80);
+    zoom(101);
+    CHECK(scene.batches[1].instances.empty());
+    zoom(108);
+    CHECK_FALSE(scene.batches[0].instances.empty());
+    CHECK_FALSE(scene.batches[1].instances.empty());
+    zoom(130);
+    zoom(99);
+    CHECK(scene.batches[0].instances.empty());
+
+    const auto old = squad.front();
+    scene.store.kill(old);
+    squad.front() = scene.store.spawn({});
+    REQUIRE(squad.front().index == old.index);
+    scene.publish(1);
+    zoom(99);
+    CHECK_FALSE(scene.drawnAt(old));
+    CHECK(scene.drawnAt(squad.front())->batch == 0);
+    CHECK(scene.drawnAt(squad.back())->batch == 1);
+    zoom(80);
+    CHECK(scene.batches[1].instances.empty());
+}
+
+TEST_CASE("walking, deployment and reload keep their clocks across a mesh switch", "[slice][lod]") {
+    const auto dir = titanDir();
+    if (!std::filesystem::is_directory(dir) || !std::filesystem::is_directory(unitDir("UEB2108"))
+        || !std::filesystem::is_directory(unitDir("XSL0111"))) SKIP("retail corpus unavailable");
+    rm::vfs::Vfs content;
+    content.mountDirectory(dir.parent_path().parent_path());
+    rm::app::UnitScene scene;
+    const auto spawn = [&](const std::string& id) {
+        const auto type = rm::app::ensureDrawableType(
+            scene, content, "/units/" + id + "/" + id + "_unit.bp");
+        REQUIRE(type);
+        return scene.store.spawn({.type = *type,
+                                   .motion = rm::app::motionFor(*scene.catalog.def(*type), 0)});
+    };
+    const auto titan = spawn("UEL0303");
+    const auto deploy = spawn("UEB2108");
+    const auto launcher = spawn("XSL0111");
+    scene.rackReloads[launcher.index] = {.tick = 0, .seconds = 2.0f};
+    scene.publish(0);
+    scene.store.motion()[titan.index].distanceTravelledElmos = rm::sim::Fx::fromInt(2);
+    scene.publish(1);
+
+    const auto phase = [&](rm::sim::UnitId id) {
+        const auto where = scene.drawnAt(id);
+        REQUIRE(where);
+        return scene.batches[where->batch].instances[where->instance].animationPhase;
+    };
+    scene.gatherForDrawing(0.5f);
+    const float walking = phase(titan);
+    const float opening = phase(deploy);
+    const float reloading = phase(launcher);
+    REQUIRE(walking > 0.0f);
+    REQUIRE(opening > 0.0f);
+    REQUIRE(reloading > 0.0f);
+
+    const std::array<float, 3> farEye{0, 1000, 0};
+    scene.gatherForDrawing(0.5f, &farEye);
+    // The Laanse loses its missile and even renames the turret. Its
+    // simplified mesh cannot play the reload; don't switch to a frozen rack.
+    REQUIRE(scene.drawnAt(launcher));
+    CHECK(scene.drawnAt(launcher)->batch == scene.batchOf(scene.store.typeAt(launcher.index)));
+
+    for (const auto id : {titan, deploy}) {
+        const auto type = scene.store.typeAt(id.index);
+        const auto& fine = scene.batches[scene.batchOf(type)];
+        const auto where = scene.drawnAt(id);
+        REQUIRE(where);
+        REQUIRE(where->batch != scene.batchOf(type));
+        const auto& coarse = scene.batches[where->batch];
+        REQUIRE(coarse.model->triangleCount() < fine.model->triangleCount());
+        if (id == titan) {
+            REQUIRE(coarse.animationDrivenByInstance);
+            CHECK(coarse.walkPhase(1.0f, 1.0f) == Approx(fine.walkPhase(1.0f, 1.0f)));
+        } else {
+            REQUIRE(coarse.unpackOneshot);
+        }
+        // Compare the actual transform driving each surviving part. Shoulders
+        // were merged out on the Titan; the two doors swap indices on UEB2108.
+        const auto sample = [&](const rm::UnitBatch& batch) {
+            const auto* clip = id == titan ? batch.animation : batch.unpackAnimation;
+            REQUIRE(clip);
+            const auto map = rm::mapBonesToAnimation(*batch.model, *clip);
+            return rm::poseAt(*batch.model, *clip, map, phase(id) * clip->duration);
+        };
+        const auto expected = sample(fine);
+        const auto actual = sample(coarse);
+        const auto raw = rm::scm::loadFile(id == titan ? dir / "UEL0303_lod1.scm"
+                                                      : unitDir("UEB2108") / "UEB2108_lod1.scm");
+        REQUIRE(raw);
+        REQUIRE(raw->vertices.size() == coarse.model->vertices.size());
+        for (std::size_t joint = 1; joint < raw->bones.size(); ++joint) {
+            const auto vertex = std::ranges::find(raw->vertices, joint, &rm::ModelVertex::boneIndex);
+            if (vertex == raw->vertices.end()) continue;
+            const auto index = static_cast<std::size_t>(vertex - raw->vertices.begin());
+            const auto bone = coarse.model->vertices[index].boneIndex;
+            const auto match = std::ranges::find(fine.model->bones, raw->bones[joint].name,
+                                                 &rm::ModelBone::name);
+            REQUIRE(match != fine.model->bones.end());
+            const auto fineBone = static_cast<std::size_t>(match - fine.model->bones.begin());
+            REQUIRE(bone < actual.size());
+            CHECK(actual[bone].rotation == expected[fineBone].rotation);
+            CHECK(actual[bone].translation == expected[fineBone].translation);
+        }
+    }
+    CHECK(phase(titan) == Approx(walking));
+    CHECK(phase(deploy) == Approx(opening));
+    CHECK(phase(launcher) == Approx(reloading));
+    scene.gatherForDrawing(1.0f, &farEye);
+    CHECK(phase(titan) == Approx(2 * walking));
+    scene.gatherForDrawing(1.0f);
+    CHECK(phase(titan) == Approx(2 * walking));
+}
+
 TEST_CASE("the Titan's recoil resolves with authored travel", "[slice][recoil]") {
     const auto dir = titanDir();
     if (!std::filesystem::is_directory(dir)) SKIP("retail corpus unavailable");

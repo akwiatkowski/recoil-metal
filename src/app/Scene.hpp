@@ -1292,24 +1292,23 @@ struct UnitScene {
                     coarseGenerations[slot] = batch != fineBatch ? unit.id.generation : 0;
                 }
             }
+            // A simplified mesh may lack a joint. Keep driving the primary
+            // rig so returning to it never restarts the arm, slide or clip.
             rm::UnitInstance instance = draw.instance;
-            // The turret pose arrived on the DrawUnit — the sim's own scalars,
-            // interpolated. The builder arm below is still presentation-side.
-            applyBuilderArm(instance, unit, batch, dtSeconds);
-            applyRecoil(instance, unit, batch);
+            applyBuilderArm(instance, unit, fineBatch, dtSeconds);
+            applyRecoil(instance, unit, fineBatch);
+            const auto& pose = batches[fineBatch];
             // One-shot deploy: the phase carries cycles since the unit deployed,
             // and the shader clamps past the end to hold the last frame. Absent
             // means match start — pre-placed units unfold as the match opens.
-            if (batch < batches.size() && batches[batch].unpackOneshot
-                && batches[batch].unpackAnimation != nullptr) {
+            if (!pose.animation && pose.unpackOneshot && pose.unpackAnimation) {
                 const auto deployed = deployedTick.find(unit.id.index);
                 const rm::TickIndex since =
                     deployed != deployedTick.end() ? deployed->second : 0;
                 instance.animationPhase = rm::unpackPhase(
                     since, snapshotCurrent.tick, gAppTickRate.secondsPerTick(),
-                    batches[batch].unpackAnimation->duration);
-            } else if (batch < batches.size() && batches[batch].reloadAnimation != nullptr
-                       && !batches[batch].animation && !batches[batch].unpackAnimation) {
+                    pose.unpackAnimation->duration);
+            } else if (!pose.animation && !pose.unpackAnimation && pose.reloadAnimation) {
                 // Only stamp the phase if the renderer baked the reload clip.
                 const auto reload = rackReloads.find(unit.id.index);
                 if (reload != rackReloads.end()) {

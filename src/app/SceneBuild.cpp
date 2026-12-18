@@ -1581,6 +1581,25 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                 batchForFaction.size());
 }
 
+// SCM vertices are in model space. Use the same animated *delta* (pose
+// times inverse bind) as the fine mesh, not SCA locals against different
+// pivots or missing parents. For example, the Titan loses both shoulders.
+// If the reduced rig no longer has matching joints, keep drawing fine.
+[[nodiscard]] static bool bindAnimatedLod(rm::Model& coarse, const rm::Model& fine) {
+    if (coarse.bones.size() == 1 && fine.bones.size() > 1) return false;
+
+    // Bone zero is the root in both files, usually renamed "lod1_<id>".
+    std::vector<std::uint32_t> remap(coarse.bones.size());
+    for (std::size_t i = 1; i < coarse.bones.size(); ++i) {
+        const auto joint = std::ranges::find(fine.bones, coarse.bones[i].name, &rm::ModelBone::name);
+        if (joint == fine.bones.end()) return false;
+        remap[i] = static_cast<std::uint32_t>(joint - fine.bones.begin());
+    }
+    for (auto& vertex : coarse.vertices) vertex.boneIndex = remap[vertex.boneIndex];
+    coarse.bones = fine.bones;
+    return true;
+}
+
 /// Spawns one unit of `blueprintPath` for `army` at `position`, creating its batch on
 /// first use so twenty tanks stay one draw call.
 ///
@@ -1676,7 +1695,9 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                 rm::unitbp::resolveMeshInVfs(unit->def, blueprintPath, content, 1);
             if (!coarsePath.empty()) {
                 if (const auto bytes = content.read(coarsePath)) {
-                    if (auto coarse = rm::scm::load(*bytes)) {
+                    const auto& fine = scene.batches[scene.batchOf(type)];
+                    if (auto coarse = rm::scm::load(*bytes); coarse
+                        && ((!walk && !unpack && !reload) || bindAnimatedLod(*coarse, *fine.model))) {
                         scene.models.push_back(std::move(*coarse));
                         const std::string dir =
                             std::string{blueprintPath.substr(0, blueprintPath.rfind('/') + 1)};
@@ -1700,6 +1721,10 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                                 content,
                                 scmTextureInVfs(coarsePath, kScmNormalsSuffix, content),
                                 "normalsTS"),
+                            .animation = fine.animation,
+                            .animationWalkRate = fine.animationWalkRate,
+                            .groundMotion = rm::resolveGroundMotion(
+                                scene.models.back(), unit->def.treadCyclesPerElmo[1]),
                             .builderAim = rm::resolveBuilderAim(
                                 scene.models.back(), unit->def.builderArm,
                                 unit->def.buildEffectBones),
@@ -1711,6 +1736,10 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                             .recoilReturnPerTick = turretLod.recoilReturnPerTick,
                             .telescopeDistanceElmos = turretLod.telescopeDistanceElmos,
                             .telescopeReturnPerTick = turretLod.telescopeReturnPerTick,
+                            .unpackAnimation = fine.unpackAnimation,
+                            .unpackOneshot = fine.unpackOneshot,
+                            .reloadAnimation = fine.reloadAnimation,
+                            .animationDrivenByInstance = fine.animationDrivenByInstance,
                         });
                         fillUnitLuts(scene.batches.back(), scene, content, *unit);
                         scene.lodOfType[type] = UnitScene::LodLevel{
