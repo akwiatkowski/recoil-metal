@@ -539,6 +539,7 @@ struct UnitScene {
     struct ShieldReaction {
         sim::UnitId owner;
         std::array<ShieldWave, 2> waves{kQuietWave, kQuietWave};
+        float collapseLeft = 0; // seconds
     };
     std::unordered_map<UnitIndex, ShieldReaction> shieldReactions;
     void advanceShieldEffects();
@@ -1312,8 +1313,9 @@ struct UnitScene {
                 draw.instance = instanceFor(unit, fineBatch, draw.batch, field);
                 const rm::sim::UnitCatalog::ShieldInfo& shield =
                     catalog.shield(unit.type);
-                if (unit.shieldActive && shield.exists()
-                    && shield.shape == rm::unitdef::ShieldShape::Sphere) {
+                if (shield.exists() && shield.shape == rm::unitdef::ShieldShape::Sphere
+                    && (unit.shieldActive || store.health()[unit.id.index].shield.rechargeRemaining
+                        || shieldReactions.contains(unit.id.index))) {
                     draw.shieldCentre = unit.position;
                     draw.shieldCentre[1] +=
                         rm::sim::fxToFloat(shield.verticalOffsetElmos);
@@ -1337,14 +1339,31 @@ struct UnitScene {
                 const auto& shield = store.health()[unit.id.index].shield;
                 const float strength = rm::sim::magToFloat(shield.current)
                                      / rm::sim::magToFloat(shield.maximum);
-                shieldScratch.push_back({draw.shieldCentre, draw.shieldRadius, strength});
-                if (const auto it = shieldReactions.find(unit.id.index);
-                    it != shieldReactions.end() && it->second.owner == unit.id) {
-                    auto& shell = shieldScratch.back();
-                    shell.waves = it->second.waves;
-                    for (auto& wave : shell.waves)
-                        wave[3] += alpha * gAppTickRate.secondsPerTick() / kRippleSeconds;
+                ShieldInstance shell{draw.shieldCentre, draw.shieldRadius, strength};
+                const auto it = shieldReactions.find(unit.id.index);
+                const auto* reaction = it != shieldReactions.end() && it->second.owner == unit.id
+                                           ? &it->second : nullptr;
+                const float dt = gAppTickRate.secondsPerTick();
+                const float elapsed = alpha * dt;
+                if (reaction) {
+                    shell.waves = reaction->waves;
+                    for (auto& wave : shell.waves) wave[3] += elapsed / kRippleSeconds;
                 }
+                if (!unit.shieldActive) {
+                    shell.deployment = 0;
+                    if (reaction && reaction->collapseLeft > elapsed) {
+                        shell.deployment = -(reaction->collapseLeft - elapsed) / kCollapseSeconds;
+                    } else if (shield.rechargeRemaining > 0) {
+                        // Follow paid ticks, including a stalled economy, not wall time.
+                        const float remaining = static_cast<float>(shield.rechargeRemaining)
+                                                - sim::fxToFloat(shield.rechargeProgress);
+                        const float duration = static_cast<float>(catalog.shield(unit.type).recharge) * dt;
+                        const float rebuild = std::min(kReformSeconds, duration * 0.5f);
+                        if (rebuild > 0) shell.deployment = std::clamp(1 - remaining * dt / rebuild, 0.0f, 1.0f);
+                    }
+                    shell.radius *= std::abs(shell.deployment);
+                }
+                if (shell.radius > 0) shieldScratch.push_back(shell);
             }
             // Still keyed by SLOT, because that is what selection and picking name a
             // unit by, and a snapshot entry carries the id it came from.

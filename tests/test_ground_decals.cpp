@@ -120,6 +120,52 @@ TEST_CASE("two shield hits spread from different entry points and expire", "[shi
     CHECK(scene.shieldScratch.front().waves[0] == rm::kQuietWave);
 }
 
+TEST_CASE("a shield contracts, stays down without funding and rebuilds on paid ticks", "[shield-draw]") {
+    rm::app::UnitScene scene;
+    auto& def = scene.definitions.emplace_back();
+    def.shield.maximum = rm::sim::Mag::fromInt(100);
+    def.shield.radiusElmos = rm::sim::Fx::fromInt(80);
+    def.shield.rechargeDelay = rm::sim::seconds(2);
+    const auto type = scene.catalog.add(&def, rm::app::gAppTickRate);
+    scene.batches.emplace_back();
+    scene.setBatchForType(type, 0);
+    const auto id = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(
+        def.shield.maximum, def.shield.maximum)});
+    auto& state = scene.store.health()[id.index].shield;
+    const auto hz = rm::app::gAppTickRate.ticksPerSecond();
+    state.current = {};
+    state.rechargeRemaining = scene.catalog.shield(type).recharge;
+    scene.events.emit({.kind=rm::sim::EventKind::ShieldCollapsed, .unit=id});
+    scene.publish(1);
+    scene.advanceShieldEffects();
+    scene.gatherForDrawing(0);
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().deployment < 0.0f);
+    scene.events.beginFrame(2);
+    scene.advanceShieldEffects();
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().radius < 80.0f);
+    for (unsigned i = 0; i < hz; ++i) scene.advanceShieldEffects();
+    scene.gatherForDrawing();
+    CHECK(scene.shieldScratch.empty());
+    state.rechargeRemaining = hz / 2;
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().radius == Approx(40));
+    CHECK_FALSE(state.active());
+    scene.advanceShieldEffects();
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().radius == Approx(40));
+    state.rechargeRemaining = 0;
+    state.current = state.maximum;
+    scene.publish(3);
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch.front().radius == Approx(80));
+}
+
 TEST_CASE("a ring is two triangles per segment and nothing else") {
     std::vector<DecalVertex> out;
     rm::appendSelectionRing(out, flatAt(16, 0), {{64.0f, 0.0f, 64.0f}}, 10.0f, kWhite);

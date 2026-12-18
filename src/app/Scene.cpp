@@ -25,16 +25,23 @@ void UnitScene::advanceShieldEffects() {
     for (auto it = shieldReactions.begin(); it != shieldReactions.end();) {
         auto& reaction = it->second;
         for (auto& wave : reaction.waves) wave[3] += step;
-        if (!store.alive(reaction.owner) || reaction.waves.front()[3] >= 1)
+        reaction.collapseLeft = std::max(0.0f, reaction.collapseLeft - gAppTickRate.secondsPerTick());
+        if (!store.alive(reaction.owner) || (reaction.waves.front()[3] >= 1 && reaction.collapseLeft == 0))
             it = shieldReactions.erase(it);
         else
             ++it;
     }
     for (const auto& event : events.all()) {
-        if (event.kind != sim::EventKind::ShieldDamaged || !store.alive(event.unit)
-            || !visibleToViewer(event.unit)) continue;
+        if ((event.kind != sim::EventKind::ShieldDamaged && event.kind != sim::EventKind::ShieldCollapsed)
+            || !store.alive(event.unit) || !visibleToViewer(event.unit)) continue;
         const auto& spec = catalog.shield(store.typeAt(event.unit.index));
         if (spec.shape != unitdef::ShieldShape::Sphere) continue;
+        if (event.kind == sim::EventKind::ShieldCollapsed) {
+            auto& reaction = shieldReactions[event.unit.index];
+            reaction.owner = event.unit;
+            reaction.collapseLeft = kCollapseSeconds;
+            continue;
+        }
         const auto& at = store.transforms()[event.unit.index];
         // Area damage can land inside a bubble. Trace back along the strike
         // line to its entry point (PBRT v4 §6.2.2, sphere intersection).

@@ -625,6 +625,7 @@ struct ShieldIn {
     float radius;
     float strength;
     packed_float4 waves[2];
+    float deployment;
 };
 struct ShieldOut {
     float4 position [[position]];
@@ -634,6 +635,7 @@ struct ShieldOut {
     float strength [[flat]];
     float4 recent [[flat]];
     float4 earlier [[flat]];
+    float deployment [[flat]];
 };
 
 vertex ShieldOut shieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -646,6 +648,7 @@ vertex ShieldOut shieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     out.strength = saturate(shield.strength);
     out.recent = float4(shield.waves[0]);
     out.earlier = float4(shield.waves[1]);
+    out.deployment = shield.deployment;
     const float2 corner = float2(vid & 1u, vid >> 1u) * 2.0 - 1.0;
     const float d2 = dot(out.centre, out.centre);
     const float r2 = shield.radius * shield.radius;
@@ -703,8 +706,15 @@ fragment ShieldPixel shieldFragment(ShieldOut in [[stage_in]], constant Uniforms
     const float opacity = mix(1.0 / 3.0, 1.0, in.strength);
     const float3 normal = (ray * t - in.centre) / in.radius;
     const float wave = max(shieldWave(normal, in.recent), shieldWave(normal, in.earlier));
-    const float4 tint = float4(colour + wave * float3(0.8, 1.0, 1.2),
-                               saturate((0.055 + 0.63 * rim) * opacity + 0.65 * wave) * coverage);
+    // A contracting field flashes warm. An unpowered field reforming
+    // around its generator has a faint rim but no protective glass fill.
+    const bool collapsing = in.deployment < 0;
+    const float3 shell = collapsing ? float3(1.7, 0.48, 0.14) : colour;
+    const float fill = in.deployment >= 1 ? 0.055 : 0.0;
+    const float halo = collapsing ? 0.18 : 0.0;
+    const float alpha = (fill + 0.63 * rim) * opacity + 0.65 * wave + halo;
+    const float4 tint = float4(shell + wave * float3(0.8, 1.0, 1.2),
+                               saturate(alpha) * coverage * abs(in.deployment));
     return ShieldPixel{tint, clip.z / clip.w};
 }
 )MSL";
