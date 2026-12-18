@@ -121,6 +121,8 @@ struct UnitScene {
     /// change the pose. A headless trial may draw only its very last tick.
     bool trialAlignmentDebug = false;
     [[nodiscard]] std::expected<float, const char*> trialAlignment(const rm::sim::Event& shot) const;
+    /// Independent draw-side check for a frame gathered at the release tick.
+    [[nodiscard]] std::optional<float> drawnAlignment(const rm::sim::Event& shot) const;
     void logTrialAlignment() const;
 
     [[nodiscard]] const sim::Transform& visualHull(sim::UnitId id) const {

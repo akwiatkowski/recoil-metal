@@ -780,6 +780,13 @@ std::expected<float, const char*> sampleAlignment(app::UnitScene& scene, UnitTyp
         });
         if (fired != events.end()) {
             result = scene.trialAlignment(*fired);
+            if (result) {
+                scene.gatherForDrawing(1.0f);
+                const auto drawn = scene.drawnAlignment(*fired);
+                REQUIRE(drawn);
+                CHECK(*result <= 4.0f); // fire-tick controller as well as submitted geometry
+                result = *drawn;
+            }
             break;
         }
     }
@@ -844,11 +851,9 @@ TEST_CASE("weapon alignment at fire across the mounted unit corpus", "[sanity][c
                       << (gun.beam ? " beam" : " projectile")
                       << " error_deg=" << *degrees << " draw_tick=" << tick << '\n';
             REQUIRE(std::isfinite(*degrees));
-            // The sim's 3.9 degree bore gate covers direct primary shots.
-            // Beam height, ballistic lift and ungated secondaries are measured
-            // against their actual directions too, not silently clamped.
-            if (mounted && !gun.beam && !gun.manualFire && gun.arc == unitdef::BallisticArc::None
-                && !scene.separateExit(type, wi, 0)) CHECK(*degrees <= 4.0f);
+            // Use the same physical limit for every measurable shot, including
+            // articulated secondary guns, ballistic tangents and beam endpoints.
+            CHECK(*degrees <= 4.0f);
         }
     }
     std::cout << "weapon alignment totals: blueprints=" << paths.size() << " armed=" << armed
@@ -857,9 +862,12 @@ TEST_CASE("weapon alignment at fire across the mounted unit corpus", "[sanity][c
               << " over-4-deg=" << overFour;
     for (const auto& [reason, count] : unmeasured) std::cout << ' ' << reason << '=' << count;
     std::cout << '\n';
-    CHECK(primary > 0);
-    CHECK(secondary > 0);
-    CHECK(beams > 0);
+    // Floor from the mounted 568-blueprint census before alignment fixes.
+    // Reject a "fix" that simply stops a previously measured gun firing.
+    CHECK(primary >= 118);
+    CHECK(secondary >= 98);
+    CHECK(beams >= 12);
+    CHECK(overFour == 0);
 }
 
 /// The blast a point hit delivers at the impact point ON TOP of `damage`: the

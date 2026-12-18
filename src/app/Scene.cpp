@@ -385,6 +385,38 @@ std::expected<float, const char*> UnitScene::trialAlignment(const sim::Event& sh
                               * 180.0 / std::numbers::pi);
 }
 
+std::optional<float> UnitScene::drawnAlignment(const sim::Event& shot) const {
+    const auto where = drawnAt(shot.unit);
+    if (!where) return std::nullopt;
+    const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
+    const auto muzzle = firingExit(shot.unit, wi, shot.visualMuzzleIndex);
+    const auto barrel = firingBarrel(*this, shot.unit, wi, muzzle);
+    if (!barrel || &batches[where->batch] != &barrel->rig) return std::nullopt;
+    const auto& rig = barrel->rig;
+    const auto& instance = rig.instances[where->instance];
+    auto base = barrel->base;
+    auto tip = barrel->tip;
+    if (barrel->joint) {
+        // Read the actual GPU palette, not the angles that should have
+        // produced it. A common translation cancels in the bore direction.
+        const auto stride = rig.secondaryTurrets.joints.size();
+        const auto& pose = rig.secondaryPoses.at(where->instance * stride + barrel->joint - 1);
+        base = rotateByQuaternion(pose.rotation, base);
+        tip = rotateByQuaternion(pose.rotation, tip);
+    }
+    std::array<float, 3> direction;
+    if (shot.kind == sim::EventKind::BeamFired) {
+        const auto from = weaponMuzzle(shot.unit, {}, muzzle, &instance, shot.visualWeaponIndex);
+        if (!from) return std::nullopt;
+        for (std::size_t i = 0; i < direction.size(); ++i)
+            direction[i] = sim::fxToFloat(shot.at[i]) - (*from)[i];
+    } else {
+        for (std::size_t i = 0; i < direction.size(); ++i)
+            direction[i] = sim::fxToFloat(shot.launchVelocity[i]);
+    }
+    return instance.barrelAlignmentErrorDegrees(rig.turretAim, barrel->bone, base, tip, direction);
+}
+
 void UnitScene::logTrialAlignment() const {
     const auto tick = static_cast<unsigned long long>(events.frame());
     for (const auto& shot : events.all()) {
