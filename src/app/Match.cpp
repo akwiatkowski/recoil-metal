@@ -1773,6 +1773,8 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     }
 
     dispatchPhase(rm::sim::CommandPhase::PreTick, replayPre);
+    // C-142: commands precede the script stage, which runs before motion.
+    runner.unitScripts.advance(scene, runner.content, runner.tick);
 
     // MatchRunner owns this state, so every tick resumes the same per-army FIFO rather than
     // constructing a service whose admissions vanish at the end of the beat.

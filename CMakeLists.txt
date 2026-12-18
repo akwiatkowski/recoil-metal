@@ -287,6 +287,7 @@ add_library(rm_fa_app STATIC
     src/app/Cli.cpp
     src/app/FafAi.cpp
     src/app/ScriptHost.cpp
+    src/app/UnitScripts.cpp
     src/app/WeaponVisualLoader.cpp
     src/app/AllUnits.cpp
     src/app/FafOpponent.cpp

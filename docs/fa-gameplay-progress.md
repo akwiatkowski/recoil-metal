@@ -113,9 +113,13 @@ two-process comparison; no network code is needed for that experiment.
 | Script command dispatch | `Match.cpp` binds `match.scriptTasks` to `scene.enhancementTasks`; `dispatchCommands` passes it through to the sim | Native `EnhancementTasks`, not the Lua task registry. |
 | `ScriptHost::registerTask` | `tests/test_script_task.cpp` explicitly constructs and registers Lua tasks | Hook concatenation and task callbacks are tested here. A successful task fixture does not establish that arbitrary units or mods run in a match. |
 
-Keep AI decisions on the command path and gameplay threads on the simulation
-clock. A hosted unit must demonstrate an observable effect from its own script
-in `advanceMatch`, including cleanup on early death and slot reuse.
+`advanceMatch` now drives a separate gameplay VM between command dispatch
+and motion. `UnitScripts` runs the shipped UEB5208 sonar beacon (`ForkThread`)
+and URB5206 tracking device (`TrackingState.Main`) from `units.scd` against
+a native Unit base. `[unit-script]` checks their 120 s and 300 s waits,
+destruction without kill credit and replacement generations. `[script-scheduler]`
+checks FIFO waits, events, cancellation and state changes. This is not a
+general Unit.lua host or a serializer for suspended Lua threads.
 
 ### Remaining work by outcome
 

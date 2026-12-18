@@ -2252,6 +2252,43 @@ TEST_CASE("a build site taken during the approach stops the engineer or joins a 
     }
 }
 
+TEST_CASE("retail device scripts destroy only their own generation", "[corpus][unit-script]") {
+    const auto archive = rm::test::retailInstall() / "gamedata/units.scd";
+    if (!std::filesystem::exists(archive)) SKIP("retail units.scd required");
+    // Authored WaitSeconds arguments: UEB5208.WaitingToDie and URB5206.TrackingState.Main.
+    for (const auto& [id, seconds] : {std::pair{"UEB5208", 120}, std::pair{"URB5206", 300}}) {
+        DYNAMIC_SECTION(id) {
+            Scenario job;
+            REQUIRE(job.content.mountArchive(archive));
+            const auto bp = rm::unitbp::loadFile(corpusRoot() / id / (std::string{id} + "_unit.bp"));
+            REQUIRE(bp);
+            const auto device = job.spawn(*bp, 300, 300);
+            auto runner = job.runner();
+            const auto step = [&](int tick) {
+                return rm::app::advanceMatch(runner, tick, 0);
+            };
+            const int duration = seconds * static_cast<int>(rm::app::gAppTickRate.ticksPerSecond());
+            (void)step(0);
+            SECTION("the shipped wait ends with Destroy, not a scored kill") {
+                for (int tick = 1; tick < duration - 1; ++tick) (void)step(tick);
+                REQUIRE(job.scene.store.alive(device));
+                CHECK(step(duration - 1).died.empty());
+                CHECK_FALSE(job.scene.store.alive(device));
+            }
+            SECTION("replacement starts a fresh timer") {
+                job.scene.store.destroy(device);
+                const auto next = job.spawn(*bp, 300, 300);
+                REQUIRE(next.index == device.index);
+                REQUIRE(next.generation != device.generation);
+                for (int tick = 1; tick < duration; ++tick) (void)step(tick);
+                REQUIRE(job.scene.store.alive(next));
+                (void)step(duration);
+                CHECK_FALSE(job.scene.store.alive(next));
+            }
+        }
+    }
+}
+
 TEST_CASE("an extractor upgrade does not occupy its army's commander", "[corpus][opening]") {
     const auto root = corpusRoot();
     if (!std::filesystem::is_directory(root)) SKIP("retail corpus unavailable");

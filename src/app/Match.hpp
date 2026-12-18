@@ -19,6 +19,7 @@
 #include "app/MatrixReport.hpp"
 #include "app/Opponent.hpp"
 #include "app/SceneBuild.hpp"
+#include "app/UnitScripts.hpp"
 
 #include "core/map/ScenarioSave.hpp"
 #include "core/scene/Particles.hpp"
@@ -139,6 +140,8 @@ struct MatchRunner {
     /// (FafAi's one-per-match rule), owned here because the opponents hold references into
     /// it and the runner is what outlives them. Null on the scripted path.
     std::unique_ptr<rm::ai::FafAi> fafSandbox;
+
+    UnitScripts unitScripts;
 
     /// The engineers a player has put on AUTO-EXPAND (ADR-109): a standing order the app
     /// keeps, not the sim. Each pass of `runAutoExpansion` turns an idle flagged engineer into
