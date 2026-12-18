@@ -20,7 +20,8 @@ static void mountRetailWeaponArchives(rm::vfs::Vfs& content) {
     const auto root = rm::test::retailInstall() / "gamedata";
     if (!std::filesystem::exists(root / "effects.scd")) SKIP("retail effects unavailable");
     // First mount wins: lua.scd's Projectile.lua must precede the mohodata.scd stub.
-    for (const char* archive : {"effects.scd", "lua.scd", "meshes.scd", "mohodata.scd",
+    // Several campaign units reference environmental prop meshes, not units.scd.
+    for (const char* archive : {"effects.scd", "env.scd", "lua.scd", "meshes.scd", "mohodata.scd",
                                 "projectiles.scd", "textures.scd", "units.scd"})
         REQUIRE(content.mountArchive(root / archive));
 }
@@ -1377,21 +1378,27 @@ TEST_CASE("audit weapon effects across mounted units", "[.][corpus][weapon-visua
     const auto& visuals = projectiles.weaponVisuals;
     const auto paths = content.list("/units", "_unit.bp");
     WeaponEffectAudit audit;
+    std::size_t meshless = 0;
     for (const auto& path : paths) {
         auto unit = rm::app::resolveUnitFromContent(path, content);
         if (!unit) {
             audit.missing.push_back(path + ": cannot resolve blueprint or mesh");
             continue;
         }
-        rm::app::resolveMuzzleBones(unit->def, unit->model);
+        if (unit->model) {
+            rm::app::resolveMuzzleBones(unit->def, *unit->model);
+        } else {
+            ++meshless;
+            std::fprintf(stderr, "effect audit: no mesh requested by %s\n", path.c_str());
+        }
         auditWeaponEffects(audit, visuals, unit->def);
     }
     for (const auto& error : visuals.unavailable) std::fprintf(stderr, "effect load: %s\n", error.c_str());
     for (const auto& error : audit.missing) std::fprintf(stderr, "effect gap: %s\n", error.c_str());
     for (const auto& error : audit.misattached) std::fprintf(stderr, "effect binding: %s\n", error.c_str());
-    std::fprintf(stderr, "effect audit: %zu units, %zu weapons (%zu beams), %zu silent flashes, "
+    std::fprintf(stderr, "effect audit: %zu units (%zu intentionally meshless), %zu weapons (%zu beams), %zu silent flashes, "
                  "%zu barrels probed, %zu load errors, %zu gaps, %zu binding errors\n",
-                 paths.size(), audit.weapons, audit.beams, audit.silentFlashes, audit.barrels,
+                 paths.size(), meshless, audit.weapons, audit.beams, audit.silentFlashes, audit.barrels,
                  visuals.unavailable.size(), audit.missing.size(), audit.misattached.size());
     CHECK(paths.size() >= 568);
     CHECK(audit.beams > 0);

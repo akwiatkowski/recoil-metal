@@ -975,7 +975,7 @@ void fillUnitLuts(rm::UnitBatch& batch, UnitScene& scene, const rm::vfs::Vfs& co
         return std::nullopt;
     }
 
-    const std::string text{reinterpret_cast<const char*>(source->data()), source->size()};
+    const std::string_view text{reinterpret_cast<const char*>(source->data()), source->size()};
     auto def = rm::unitbp::load(text, blueprintPath);
     if (!def) {
         rm::log::writef(rm::log::Level::Error, "unit", "blueprint \"%s\" not read: %s",
@@ -985,18 +985,6 @@ void fillUnitLuts(rm::UnitBatch& batch, UnitScene& scene, const rm::vfs::Vfs& co
 
     VfsUnit resolved;
     resolved.def = std::move(*def);
-    // `Display.Tarmacs` (`C-289`): the gate `CreateTarmac` checks before it
-    // would stamp the footprint — `bp and table.getn(bp) > 0`
-    // (defaultunits.lua:80-81). `unitbp::load` does not carry decal-only
-    // fields, so the source table is read once more for this one key; the
-    // parse is per-type, at registration, not per spawn.
-    if (const auto parsed = rm::lua::parseTable(text)) {
-        if (const rm::lua::Value* tarmacs = parsed->path("Display", "Tarmacs");
-            tarmacs != nullptr && !tarmacs->items.empty()) {
-            resolved.hasTarmac = true;
-        }
-    }
-
     for (rm::unitdef::Weapon& gun : resolved.def.weapons) {
         if (gun.projectileId.empty()) continue;
         const auto projectile = content.read(gun.projectileId);
@@ -1010,6 +998,20 @@ void fillUnitLuts(rm::UnitBatch& batch, UnitScene& scene, const rm::vfs::Vfs& co
 
     const std::string meshPath =
         rm::unitbp::resolveMeshInVfs(resolved.def, blueprintPath, content);
+    // `UnitDef` does not carry these display-only fields. Concrete is a tarmac
+    // with MeshBlueprint = '<none>'; script-only units may omit Display entirely.
+    // A missing file for an authored mesh is still a load failure.
+    if (const auto parsed = rm::lua::parseTable(text)) {
+        const auto* display = parsed->find("Display");
+        if (display != nullptr) {
+            // `CreateTarmac` (defaultunits.lua:80-81, C-289) requires a nonempty list.
+            const auto* tarmacs = display->find("Tarmacs");
+            resolved.hasTarmac = tarmacs != nullptr && !tarmacs->items.empty();
+        }
+        if (meshPath.empty() && (!display || display->stringAt("MeshBlueprint") == "<none>")) {
+            return resolved;
+        }
+    }
     if (meshPath.empty()) {
         rm::log::writef(rm::log::Level::Error, "unit",
                         "\"%s\" has no mesh in the mounted content", resolved.def.name.c_str());
@@ -1182,14 +1184,15 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
 
         const auto existing = batchForFaction.find(army.faction);
         if (existing == batchForFaction.end()) {
-            const auto unit = resolveUnitFromContent(path, content);
+            auto unit = resolveUnitFromContent(path, content);
             if (!unit) {
                 rm::log::writef(rm::log::Level::Error, "skirmish", "no commander for %s",
                                 std::string{rm::sim::factionName(army.faction)}.c_str());
                 continue;
             }
+            if (!unit->model) continue;
 
-            scene.models.push_back(unit->model);
+            scene.models.push_back(std::move(*unit->model));
             // FROM THE MOTION CLASS, not from the blueprint's own slope and depth — those
             // govern building placement (P3.4, `core/data/MoveDef.hpp`).
             const rm::data::MoveDef move = rm::data::moveDefFor(unit->def);
@@ -1375,15 +1378,16 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                                                                   std::string_view blueprintPath) {
     auto found = scene.typeForBlueprint.find(blueprintPath);
     if (found == scene.typeForBlueprint.end()) {
-        const auto unit = resolveUnitFromContent(std::string{blueprintPath}, content);
+        auto unit = resolveUnitFromContent(std::string{blueprintPath}, content);
         if (!unit) {
             rm::log::writef(rm::log::Level::Error, "spawn",
                             "no unit at %s in the mounted content",
                             std::string{blueprintPath}.c_str());
             return std::nullopt;
         }
+        if (!unit->model) return std::nullopt;
 
-        scene.models.push_back(unit->model);
+        scene.models.push_back(std::move(*unit->model));
         // From the MOTION CLASS. The fallback rules that used to be here — "a structure's zero
         // slope means the default, and a ground mover's zero depth means does not wade" — were
         // guesses standing in for a fact the blueprint had all along: `RULEUMT_*` says what this
@@ -2188,8 +2192,8 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
         std::optional<VfsUnit> fromContent;
         if (request.modelPath.extension() == ".bp" && content.contains(requestedPath)) {
             fromContent = resolveUnitFromContent(requestedPath, content);
-            if (!fromContent) {
-                continue;  // the blueprint said something that could not be honoured
+            if (!fromContent || !fromContent->model) {
+                continue;
             }
         }
 
@@ -2199,7 +2203,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
 
         if (fromContent) {
             def = fromContent->def;
-            model = std::move(fromContent->model);
+            model = std::move(*fromContent->model);
         } else {
             def = resolveUnitDef(request.modelPath, search, modelPath);
             if ((request.modelPath.extension() == ".lua"

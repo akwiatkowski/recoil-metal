@@ -138,6 +138,38 @@ TEST_CASE("mounting the whole gamedata directory gives one namespace", "[corpus]
     CHECK(maps.front() == "/lua/AI/OpAI/OpAIMap.scmap");
 }
 
+TEST_CASE("mounted units distinguish meshless blueprints from missing prop meshes", "[corpus]") {
+    if (!std::filesystem::exists(gamedata() / "units.scd")) {
+        SKIP("no retail install at " + gamedata().string());
+    }
+    rm::vfs::Vfs vfs;
+    REQUIRE(vfs.mountArchive(gamedata() / "units.scd"));
+
+    for (const std::string id : {"UAB5204", "UEB5204", "URB5204"}) {
+        CAPTURE(id);
+        const auto slab = rm::app::resolveUnitFromContent("/units/" + id + "/" + id + "_unit.bp", vfs);
+        REQUIRE(slab);
+        CHECK_FALSE(slab->model);
+        CHECK(slab->hasTarmac);
+    }
+    const auto tracker = rm::app::resolveUnitFromContent("/units/URB5206/URB5206_unit.bp", vfs);
+    REQUIRE(tracker);
+    CHECK_FALSE(tracker->model);
+    CHECK(tracker->def.description == "Tracking Device");
+
+    // The temple names a prop even though units.scd has an SCM beside its blueprint.
+    CHECK_FALSE(rm::app::resolveUnitFromContent("/units/OPC2001/OPC2001_unit.bp", vfs));
+    REQUIRE(vfs.mountArchive(gamedata() / "env.scd"));
+    for (const std::string id : {"OPC1001", "OPC2001", "OPE6002", "OPE6004", "OPE6005"}) {
+        CAPTURE(id);
+        const auto unit = rm::app::resolveUnitFromContent("/units/" + id + "/" + id + "_unit.bp", vfs);
+        REQUIRE(unit);
+        REQUIRE(unit->model);
+        CHECK_FALSE(unit->model->vertices.empty());
+        CHECK(unit->albedoPath.starts_with("/Env/Structures/Props/"));
+    }
+}
+
 TEST_CASE("a unit is read end to end out of the archives", "[corpus]") {
     const std::filesystem::path units = gamedata() / "units.scd";
     if (!std::filesystem::exists(units)) {

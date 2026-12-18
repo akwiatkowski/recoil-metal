@@ -69,7 +69,8 @@ struct UnitOptions {
 // places instances rather than branching all the way down it.
 struct VfsUnit {
     rm::unitdef::UnitDef def;
-    rm::Model model;
+    /// Absent for deliberately meshless blueprints. An unresolved mesh fails the load.
+    std::optional<rm::Model> model;
     std::string albedoPath;
     std::string shadingPath;
     std::string normalsPath;
