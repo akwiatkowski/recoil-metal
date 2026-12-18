@@ -325,6 +325,9 @@ std::vector<Weapon> weaponsFrom(const lua::Value& weaponArray, bool airborneSour
         if (const auto* slaved = entry.find("RackSlavedToTurret")) {
             weapon.rackSlavedToTurret = slaved->asBoolean().value_or(false);
         }
+        if (const auto* together = entry.find("RackFireTogether")) {
+            weapon.rackFireTogether = together->asBoolean().value_or(false);
+        }
         // Script-driven manipulator specs: turret bones and slew rates, the first
         // rack's recoil/telescope bones and distances, and animation paths. Names for
         // the app to resolve; distances as authored (mesh units — see the fields).

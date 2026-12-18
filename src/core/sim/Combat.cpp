@@ -2507,6 +2507,9 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                     Projectile& interceptor = projectiles.back();
                     interceptor.serial = projectileSerial(tick, pushIndex);
                     interceptor.visualWeaponIndex = static_cast<int>(w);
+                    interceptor.visualMuzzleIndex = muzzled && mount.dual
+                        ? static_cast<std::uint8_t>(second)
+                        : weapon.salvoExit(health.burstRemaining[w], shot);
                     interceptor.interceptTargetIndex = targetIndex;
                     interceptor.interceptTargetSerial = targetSerial;
                     if (muzzled && mount.dual) {
@@ -2530,7 +2533,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                              mountTrunnionWorld(mount, transforms[slot],
                                                                 motions[slot], lastSecond))
                                     : std::array<Fx, 3>{},
-                                .visualMuzzleIndex = static_cast<std::uint8_t>(lastSecond),
+                                .visualMuzzleIndex = projectiles.back().visualMuzzleIndex,
                              });
                 ++fired;
                 if (weapon.bursts()) {
@@ -2807,6 +2810,9 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                     Projectile& launched = projectiles.back();
                     launched.serial = projectileSerial(tick, pushIndex);
                     launched.visualWeaponIndex = static_cast<int>(w);
+                    launched.visualMuzzleIndex = muzzled && mount.dual
+                        ? static_cast<std::uint8_t>(second)
+                        : weapon.salvoExit(health.burstRemaining[w], shot);
                     // `C-255`: the enhancement-widened blast rides the shot like
                     // `damage` above, so impact needs no catalog reach-back.
                     launched.damageRadiusElmos =
@@ -2841,7 +2847,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                              mountTrunnionWorld(mount, transforms[slot],
                                                                 motions[slot], lastSecond))
                                     : std::array<Fx, 3>{},
-                                .visualMuzzleIndex = static_cast<std::uint8_t>(lastSecond),
+                                .visualMuzzleIndex = projectiles.back().visualMuzzleIndex,
                              });
             }
             // `HideMuzzle` (retail rack field): the muzzle bone hides when the

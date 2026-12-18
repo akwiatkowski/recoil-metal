@@ -1,7 +1,7 @@
 // Turret aim end to end: a turreted unit with a live target draws with its
 // yaw/pitch bones deflected, and returns to rest when the target dies.
 //
-// Fully synthetic — no content, no models on disk. The batch carries a rig resolved
+// The synthetic tests use a batch carrying a rig resolved
 // from a four-bone model, the sim supplies the per-weapon target, and gather reads
 // the same path the frame loop does. Nonzero frame time exercises visible slew;
 // independently specified barrel points measure alignment after settling.
@@ -10,10 +10,13 @@
 #include "core/data/MoveDef.hpp"
 #include "core/map/HeightField.hpp"
 #include "core/log/Log.hpp"
+#include "core/model/Scm.hpp"
+#include "core/unit/UnitBlueprint.hpp"
 #include <catch2/catch_test_macros.hpp>
 
 #include "support/FxMatchers.hpp"
 
+#include <cstdlib>
 #include <numbers>
 #include <filesystem>
 #include <fstream>
@@ -90,6 +93,8 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
         {.name = "AftTip", .parent = 8, .globalOffset = {-2, 1, 3}},
         {.name = "HighBarrel", .parent = 4, .globalOffset = {2, 2, 0}},
         {.name = "HighTip", .parent = 10, .globalOffset = {2, 2, 3}},
+        {.name = "Linked", .parent = 4, .globalOffset = {3, 0, 1}},
+        {.name = "LinkedTip", .parent = 12, .globalOffset = {3, 0, 4}},
     });
     const float dt = rm::app::gAppTickRate.secondsPerTick();
     auto gun = tank.weapons.front();
@@ -108,6 +113,10 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     gun.muzzleBone = "HighTip";
     gun.turretPitchSpeedRadPerSecond = 0.1f / dt;
     tank.weapons.push_back(gun);
+    auto& highGun = tank.weapons.back();
+    highGun.rackSlavedToTurret = true;
+    highGun.racks = {{{.name = "HighBarrel"}, {{.name = "HighTip"}}},
+                     {{.name = "Linked"}, {{.name = "LinkedTip"}}}};
     gun.label = "Aft";
     gun.turretYawBone = "AftRing";
     gun.turretPitchBone = "AftBarrel";
@@ -176,6 +185,13 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     const auto& idle = palette.at(scene.drawIndexOf[west.index].instance * stride + joint - 1);
     CHECK(idle.rotation[0] == Approx(1.0f));
     CHECK(instance.turretYaw == Approx(std::numbers::pi_v<float> / 2));
+    // Linked to High in elevation, but sharing Port's yaw. The barrel
+    // starts one unit forward and two below the elevation controller.
+    const auto linked = scene.weaponMuzzle(shooter, "test_turret_tank:High", 1, &instance);
+    REQUIRE(linked);
+    CHECK((*linked)[1] == Approx(6 * std::sin(0.05f)));
+    CHECK((*linked)[0] == Approx(104 + 2 * std::cos(0.1f)
+                                 - (2 + 6 * std::cos(0.05f)) * std::sin(0.1f)));
     CHECK(scene.weaponMuzzle(shooter, "test_turret_tank:Port") == tip);
 
     // A render without another tick does not advance the slew. A recycled
@@ -191,6 +207,138 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     REQUIRE(rest);
     CHECK((*rest)[0] == Approx(104.0f));
     CHECK((*rest)[2] == Approx(106.0f));
+}
+
+TEST_CASE("authored firing branches pose independently of the aim marker", "[turret][corpus]") {
+    const auto* env = std::getenv("RM_UNIT_CORPUS");
+    const auto* home = std::getenv("HOME");
+    const auto root = env ? std::filesystem::path{env}
+        : std::filesystem::path{home ? home : ""} / "projects/llm/input/faf/units";
+    if (!std::filesystem::is_directory(root)) SKIP("no unit corpus at " + root.string());
+
+    for (const std::string id : {"URS0302", "XRA0305", "URL0203", "DRA0202", "URB2302"}) {
+        CAPTURE(id);
+        const auto path = root / id / (id + "_unit.bp");
+        auto def = rm::unitbp::loadFile(path);
+        REQUIRE(def);
+        const auto model = rm::scm::loadFile(rm::unitbp::resolveMesh(*def, path, root.parent_path()));
+        REQUIRE(model);
+        rm::app::resolveWeaponBones(*def, *model);
+        rm::app::resolveMuzzleBones(*def, *model);
+        auto rig = rm::app::resolveTurretRig(*model, &*def);
+        rm::app::UnitScene scene;
+        auto& unit = scene.definitions.emplace_back(std::move(*def));
+        const auto type = scene.catalog.add(&unit, rm::app::gAppTickRate);
+        const auto scale = unit.meshToElmos;
+        scene.setTypeTraits(type, rm::data::moveDefFor(unit), scale);
+        auto& batch = scene.batches.emplace_back(rm::UnitBatch{
+            .model = &*model, .turretAim = std::move(rig.rig), .turretWeapon = rig.weapon,
+            .secondaryTurrets = std::move(rig.secondaryTurrets),
+            .recoilFlags = std::move(rig.recoilFlags), .recoilDistanceElmos = rig.recoilDistanceElmos,
+        });
+        scene.setBatchForType(type, 0);
+        rm::app::publishTurretMount(scene, type, scale);
+        const auto shooter = scene.store.spawn({.type = type, .health = rm::sim::initialHealth(unit.health)});
+        auto& motion = scene.store.motion()[shooter.index];
+        if (id == "URS0302") {
+            motion.turretPitch = rm::sim::kBradQuarterTurn;
+        } else if (id == "XRA0305") {
+            motion.turretYaw = motion.turretYaw2 = rm::sim::kBradQuarterTurn / 2;
+        } else {
+            motion.turretYaw = rm::sim::kBradQuarterTurn;
+        }
+        scene.publish(0);
+        scene.publish(1);
+        scene.gatherForDrawing(1.0f);
+        REQUIRE(batch.instances.size() == 1);
+        auto pose = batch.instances.front();
+        const auto bone = [&](std::string_view name) {
+            const auto found = std::ranges::find(model->bones, name, &rm::ModelBone::name);
+            REQUIRE(found != model->bones.end());
+            return static_cast<std::size_t>(found - model->bones.begin());
+        };
+        const auto drawn = [&](std::size_t index) {
+            const auto joint = batch.secondaryTurrets.boneJoints.at(index);
+            REQUIRE(joint != 0);
+            const auto& transform = batch.secondaryPoses.at(joint - 1);
+            auto point = rm::rotateByQuaternion(transform.rotation, model->bones[index].globalOffset);
+            for (std::size_t axis = 0; axis < 3; ++axis) point[axis] += transform.translation[axis];
+            return point;
+        };
+        const auto checkExit = [&](int weapon, int barrel, std::array<float, 3> expected) {
+            const auto tip = scene.weaponMuzzle(shooter, {}, barrel, &pose, weapon);
+            REQUIRE(tip);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                CHECK((*tip)[axis] == Approx(scale * expected[axis]).margin(0.0001f));
+            }
+        };
+        if (id == "URS0302") {
+            int barrel = 0;
+            for (const auto* name : {"Front_Muzzle01", "Front_Muzzle03"}) {
+                const auto index = bone(name);
+                const auto& exit = model->bones[index];
+                const auto& pivot = model->bones.at(static_cast<std::size_t>(exit.parent)).globalOffset;
+                const auto tip = drawn(index);
+                CHECK(tip[1] == Approx(pivot[1] - exit.offset[2]).margin(0.0001f));
+                CHECK(tip[2] == Approx(pivot[2] + exit.offset[1]).margin(0.0001f));
+                checkExit(0, ++barrel, tip);
+            }
+        } else if (id == "XRA0305") {
+            const auto ring = bone("Turret_Down_02");
+            const auto& pivot = model->bones[ring].globalOffset;
+            const auto index = bone("Turret_Down_Muzzle_02");
+            const auto& rest = model->bones[index].globalOffset;
+            const std::array<float, 3> expected{pivot[0] + rest[2] - pivot[2], rest[1],
+                                                pivot[2] - rest[0] + pivot[0]};
+            const auto tip = drawn(index);
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                CHECK(tip[axis] == Approx(expected[axis]).margin(0.0001f));
+            }
+            checkExit(0, 1, expected);
+        } else if (id == "URL0203") {
+            const auto& pivot = model->bones[bone("Turret02")].globalOffset;
+            const auto& exit = model->bones[bone("Turret03_Muzzle")].offset;
+            for (int weapon : {0, 2}) {
+                checkExit(weapon, 0, {pivot[0] + exit[2], pivot[1] + exit[1], pivot[2] - exit[0]});
+            }
+            const auto& mount = scene.catalog.turretMount(type);
+            const auto& aim = model->bones[bone("Turret02_Muzzle")].globalOffset;
+            CHECK(mount.muzzle[2] == rm::sim::fxFromFloat(aim[2] * scale));
+            // The simulation still aims with its original marker, but the
+            // ribbon must start at the visible exit, exactly like the flash.
+            const auto origin = scene.trailOrigin(shooter, unit.weapons[0].projectileId, 0);
+            REQUIRE(origin);
+            CHECK(origin == scene.weaponMuzzle(shooter, {}, 0, nullptr, 0));
+        } else if (id == "DRA0202") {
+            for (int weapon : {0, 1}) {
+                checkExit(weapon, 0, model->bones[bone("Projectile")].globalOffset);
+                checkExit(weapon, 1, model->bones[bone("Projectile01")].globalOffset);
+            }
+            // The AA rack alternates tubes within a burst, the ground
+            // launcher fires its two racks together. Neither uses the aim marker.
+            const auto& aa = unit.weapons[0];
+            const auto second = aa.salvoExit(aa.burstSize - 1, 0);
+            const auto origin = scene.trailOrigin(shooter, aa.projectileId, 0, second);
+            REQUIRE(origin);
+            CHECK(origin == scene.weaponMuzzle(shooter, {}, 1, nullptr, 0));
+            std::vector<rm::sim::Event> flashes;
+            for (int wi : {0, 1}) {
+                flashes.push_back(scene.combatVisualEvent({.kind=rm::sim::EventKind::WeaponFired,
+                    .unit=shooter, .visualWeaponIndex=wi}));
+            }
+            scene.appendLinkedFlashes(flashes);
+            REQUIRE(flashes.size() == 3);
+            CHECK(flashes[2].visualWeaponIndex == 1);
+            CHECK(flashes[1].at2 != flashes[2].at2);
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                CHECK(flashes[2].at2[axis] == rm::sim::fxFromFloat((*origin)[axis]));
+        } else {
+            pose.recoil = 1;
+            const auto& pivot = model->bones[bone("Turret")].globalOffset;
+            const auto& rest = model->bones[bone("Turret_Muzzle")].globalOffset;
+            checkExit(0, 0, {pivot[0] + rest[2] - pivot[2], rest[1], pivot[2] - rest[0] + pivot[0]});
+        }
+    }
 }
 
 TEST_CASE("a turreted unit aims its drawn turret at its live target", "[turret]") {

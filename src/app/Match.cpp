@@ -1697,7 +1697,8 @@ void advanceCharges(UnitScene& scene, TickIndex tick) {
         const auto& gun = def.weapons[index];
         const auto& mount = scene.catalog.turretMount(type);
         const std::uint8_t barrel = mount.present && mount.weapon == index && mount.dual
-            ? scene.store.motion()[slot].turretMuzzlePhase : 0;
+            ? scene.store.motion()[slot].turretMuzzlePhase
+            : gun.salvoExit(health.burstRemaining[index], 0);
         const auto key = def.name + ":" + gun.label;
         const auto& from = scene.store.transforms()[slot];
         const auto* order = scene.store.orders()[slot].active();
@@ -2751,6 +2752,7 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         scene.updateCombatAttachments();
         std::vector<rm::sim::Event> visualEvents;
         for (const auto& event : scene.events.all()) visualEvents.push_back(scene.combatVisualEvent(event));
+        scene.appendLinkedFlashes(visualEvents);
         // The corpse's size for death bursts, read from its slot: motion persists
         // past death the way the kill ledger's type does, trusted only while the
         // slot still holds the corpse (generation match — a recycled slot belongs
@@ -2774,7 +2776,8 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         rm::emitProjectileTrails(dust, scene.projectiles, &scene.weaponVisuals, kTickSeconds);
         scene.projectileTrails.update(scene.projectiles, scene.weaponVisuals, kTickSeconds,
             [&](const rm::sim::Projectile& shot) {
-                return scene.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex);
+                return scene.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex,
+                                         shot.visualMuzzleIndex);
             });
         rm::emitDust(dust, emitters, field, kTickSeconds, dustDebt, dustSeed);
         rm::emitAmbient(dust, ambient, kTickSeconds, ambientDebt, dustSeed);

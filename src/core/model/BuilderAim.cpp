@@ -182,7 +182,7 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
     }
     const int yaw = turretResolve(spec.yawBone);
     const int pitch = turretResolve(spec.pitchBone);
-    const int muzzle = turretResolve(spec.muzzleBone);
+    int muzzle = turretResolve(spec.muzzleBone);
     // Coarse meshes merge small bones away — the Aurora's lod1 keeps the Turret
     // ring but loses Turret_Barrel. Retail's per-bone script rotations no-op on
     // a missing bone rather than freezing the turret, so resolve each degree of
@@ -194,6 +194,89 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
     rig.boneFlags.resize(model.bones.size());
     const int pitch2 = turretResolve(spec.pitch2Bone);
     const int muzzle2 = turretResolve(spec.muzzle2Bone);
+    const auto parent = [&](int bone) {
+        return bone < 0 ? -1 : model.bones[static_cast<std::size_t>(bone)].parent;
+    };
+    if (yaw >= 0 && pitch >= 0 && pitch2 >= 0 && parent(yaw) >= 0
+        && !descendsFrom(model, static_cast<std::size_t>(pitch2), yaw)) {
+        // Paired rings on the hull, or two point launchers with all axes
+        // collapsed into each marker. Neither orbits the other ring.
+        int yaw2 = -1;
+        if (pitch == yaw && muzzle == pitch && pitch2 == muzzle2 && parent(pitch2) == parent(yaw)) {
+            yaw2 = pitch2;
+        } else if (parent(parent(pitch2)) == parent(yaw)
+                   && (pitch == yaw || parent(pitch) == yaw)
+                   && spec.racks.size() == 2
+                   && parent(turretResolve(spec.racks.front().bone)) == yaw
+                   && turretResolve(spec.racks.back().bone) == pitch2) {
+            yaw2 = parent(pitch2);
+        }
+        if (yaw2 >= 0) {
+            rig.independentArm = BuilderAimRig::IndependentArm{
+                static_cast<std::size_t>(yaw2), static_cast<std::size_t>(pitch2)};
+        }
+    }
+    if (pitch >= 0 && yaw >= 0 && pitch2 < 0 && !spec.racks.empty()) {
+        if (spec.rackSlavedToTurret && parent(pitch) == yaw) {
+            // Staggered barrels share the elevation angle, not its pivot.
+            for (const auto& rack : spec.racks) {
+                const int barrel = turretResolve(rack.bone);
+                if (barrel == pitch || parent(barrel) != yaw) continue;
+                rig.linkedPitches.push_back(static_cast<std::size_t>(barrel));
+                // Index zero stays the aim barrel. The additional indices
+                // select physical exits in rack order, not the centre again.
+                if (muzzle < 0 || !descendsFrom(model, static_cast<std::size_t>(muzzle), pitch))
+                    continue;
+                for (const auto& ref : rack.muzzles) {
+                    const int exit = turretResolve(ref);
+                    if (exit < 0 || !descendsFrom(model, static_cast<std::size_t>(exit), barrel))
+                        continue;
+                    if (rig.rackMuzzles.empty())
+                        rig.rackMuzzles.push_back(static_cast<std::size_t>(muzzle));
+                    rig.rackMuzzles.push_back(static_cast<std::size_t>(exit));
+                }
+            }
+        }
+        if (muzzle >= 0 && !descendsFrom(model, static_cast<std::size_t>(muzzle), pitch)
+            && spec.racks.size() == 1 && spec.racks.front().muzzles.size() == 1) {
+            // An aim marker can be on the ring or even on another gun.
+            // Only a unique exit carried by this pitch resolves that ambiguity.
+            const auto& rack = spec.racks.front();
+            const int exit = turretResolve(rack.muzzles.front());
+            const int base = turretResolve(rack.bone);
+            if ((base == pitch || base == yaw) && exit >= 0
+                && descendsFrom(model, static_cast<std::size_t>(exit), pitch)) {
+                muzzle = exit;
+                rig.rackMuzzles.push_back(static_cast<std::size_t>(exit));
+            }
+        } else if (yaw == pitch && pitch == muzzle && parent(yaw) >= 0) {
+            // An aim-only marker between fixed launch tubes. All exits must
+            // be sibling markers, never a detached child of some other gun.
+            const auto marker = [&](int bone) {
+                return parent(bone) == parent(yaw)
+                    && std::ranges::none_of(model.bones, [bone](const ModelBone& b) {
+                        return b.parent == bone;
+                    }) && std::ranges::none_of(model.vertices, [bone](const ModelVertex& v) {
+                        return v.boneIndex == static_cast<std::uint32_t>(bone);
+                    });
+            };
+            if (marker(yaw)) {
+                bool fixed = true;
+                for (const auto& rack : spec.racks) {
+                    const int base = turretResolve(rack.bone);
+                    for (const auto& ref : rack.muzzles) {
+                        const int exit = turretResolve(ref);
+                        if (exit == yaw || (base != yaw && base != exit) || !marker(exit)) {
+                            fixed = false;
+                            break;
+                        }
+                        rig.rackMuzzles.push_back(static_cast<std::size_t>(exit));
+                    }
+                }
+                if (!fixed || rig.rackMuzzles.size() < 2) rig.rackMuzzles.clear();
+            }
+        }
+    }
     for (std::size_t bone = 0; bone < model.bones.size(); ++bone) {
         if (yaw >= 0 && descendsFrom(model, bone, yaw)) {
             rig.boneFlags[bone] |= kTurretYawBone;
@@ -201,7 +284,7 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
         if (pitch >= 0 && descendsFrom(model, bone, pitch)) {
             rig.boneFlags[bone] |= kTurretPitchBone;
         }
-        if (pitch2 >= 0 && descendsFrom(model, bone, pitch2)) {
+        if (pitch2 >= 0 && !rig.independentArm && descendsFrom(model, bone, pitch2)) {
             rig.boneFlags[bone] |= kTurretPitch2Bone | kTurretYaw2Bone;
         }
     }

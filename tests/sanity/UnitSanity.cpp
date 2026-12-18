@@ -63,6 +63,8 @@ struct BoneCounts {
     std::size_t racks = 0, muzzles = 0, telescopes = 0;
     std::size_t numeric = 0, caseFolded = 0, missing = 0, unresolved = 0, hierarchy = 0;
     std::size_t incompleteRigs = 0;
+    std::size_t linkedPitches = 0, independentArms = 0, rackAim = 0;
+    std::size_t fixedExits = 0, stationaryMuzzles = 0;
     std::size_t rebound = 0;
 };
 
@@ -134,8 +136,8 @@ struct WeaponBones {
         out << '\n';
     }
 
-    void checkRig(const ModelBone* yaw, const ModelBone* pitch, const ModelBone* aim,
-                  const ModelBone* pitch2) const {
+    BuilderAimRig checkRig(const ModelBone* yaw, const ModelBone* pitch, const ModelBone* aim,
+                           const ModelBone* pitch2) const {
         // A partial rig can still exist. Compare the renderer's flags against
         // the actual bones, not just its yes/no answer about the whole turret.
         const Weapon& gun = def.weapons[weapon];
@@ -143,16 +145,18 @@ struct WeaponBones {
             .yawBone = {.name = gun.turretYawBone},
             .pitchBone = {.name = gun.turretPitchBone},
             .muzzleBone = {.name = gun.muzzleBone},
+            .racks = gun.racks,
+            .rackSlavedToTurret = gun.rackSlavedToTurret,
         };
         if (gun.turretDualManipulators) {
             spec.pitch2Bone.name = gun.turretDualPitchBone;
             spec.muzzle2Bone.name = gun.turretDualMuzzleBone;
         }
         CAPTURE(def.name, weapon, gun.label);
-        const auto rig = resolveTurretAim(model, spec);
+        auto rig = resolveTurretAim(model, spec);
         if (!spec.exists() || (!yaw && !pitch)) {
             CHECK_FALSE(rig.exists());
-            return;
+            return rig;
         }
         REQUIRE(rig.boneFlags.size() == model.bones.size());
         CHECK(rig.hasMuzzle == (pitch && aim));
@@ -165,6 +169,26 @@ struct WeaponBones {
             const auto index = static_cast<std::size_t>(pitch - model.bones.data());
             CHECK((rig.boneFlags[index] & kTurretPitchBone) != 0);
         }
+        if (rig.independentArm) {
+            ++counts.independentArms;
+            const auto& ring = model.bones.at(rig.independentArm->yaw);
+            location() << "independent dual yaw '" << ring.name << "'\n";
+            REQUIRE(yaw);
+            CHECK(ring.parent == yaw->parent);
+            checkParent("dual pitch", pitch2, &ring);
+        } else {
+            checkParent("dual pitch", pitch2, yaw);
+        }
+        checkParent("pitch", pitch, yaw);
+        if (rig.rackMuzzles.size() == 1) {
+            ++counts.rackAim;
+            const auto& exit = model.bones.at(rig.rackMuzzles.front());
+            location() << "rack exit '" << exit.name << "' for aim marker '" << aim->name << "'\n";
+            checkParent("rack exit", &exit, pitch);
+        } else {
+            checkParent("aim muzzle", aim, pitch);
+        }
+        return rig;
     }
 
     void noteRebound(const lua::Value& row, std::string_view key, std::string_view resolved) const {
@@ -205,12 +229,11 @@ struct WeaponBones {
             ++counts.dual;
             pitch2 = resolve("TurretBoneDualPitch", gun.turretDualPitchBone);
             aim2 = resolve("TurretBoneDualMuzzle", gun.turretDualMuzzleBone);
-            checkParent("dual pitch", pitch2, yaw);
+            if (!gun.turreted) checkParent("dual pitch", pitch2, yaw);
             checkParent("dual muzzle", aim2, pitch2);
         }
+        BuilderAimRig rig;
         if (gun.turreted) {
-            checkParent("pitch", pitch, yaw);
-            checkParent("aim muzzle", aim, pitch);
             if (yaw) {
                 const auto [owner, inserted] = yawOwners.emplace(yaw, weapon);
                 if (!inserted) {
@@ -223,7 +246,7 @@ struct WeaponBones {
             if (!yaw || !pitch || !aim || (gun.turretDualManipulators && (!pitch2 || !aim2))) {
                 ++counts.incompleteRigs;
             }
-            checkRig(yaw, pitch, aim, pitch2);
+            rig = checkRig(yaw, pitch, aim, pitch2);
         }
         if (!racks) return;
         if (racks->items.empty()) {
@@ -257,13 +280,42 @@ struct WeaponBones {
                 const auto* bone = resolve("muzzle", &exit);
                 // A fixed launcher can group sibling exits into one salvo.
                 // Only a sliding rack needs to carry them along with it.
-                if (gun.recoilDistanceMesh != 0) checkParent("rack recoil", bone, base);
+                if (gun.recoilDistanceMesh != 0 && base && bone) {
+                    if (pitch && bone == aim && base != bone && !gun.rackSlavedToTurret
+                        && base->parent == pitch - model.bones.data() && bone->parent == base->parent) {
+                        // Only the slide recoils. Its sibling exit stays on the trunnion.
+                        ++counts.stationaryMuzzles;
+                        location() << "stationary muzzle '" << bone->name << "' beside slide '"
+                                   << base->name << "'\n";
+                        const auto flags = resolveRecoilFlags(model, base->name);
+                        CHECK(flags.at(static_cast<std::size_t>(base - model.bones.data())) != 0);
+                        CHECK(flags.at(static_cast<std::size_t>(bone - model.bones.data())) == 0);
+                    } else {
+                        checkParent("rack recoil", bone, base);
+                    }
+                }
                 if (tip && row.numberAt("TelescopeRecoilDistance")
                                .value_or(gun.recoilDistanceMesh) != 0) {
                     checkParent("telescope recoil", bone, tip);
                 }
-                if (gun.turreted && bone != aim && bone != aim2) {
-                    checkParent("rack pitch", bone, pitch, pitch2);
+                if (gun.turreted && bone && bone != aim && bone != aim2) {
+                    const auto index = static_cast<std::size_t>(bone - model.bones.data());
+                    if (base && std::ranges::contains(rig.linkedPitches,
+                            static_cast<std::size_t>(base - model.bones.data()))) {
+                        ++counts.linkedPitches;
+                        location() << "linked barrel '" << base->name << "'\n";
+                        CHECK(std::ranges::contains(rig.rackMuzzles, index));
+                        checkParent("linked yaw", base, yaw);
+                        checkParent("rack pitch", bone, base);
+                    } else if (aim && aim == yaw && aim == pitch
+                               && std::ranges::contains(rig.rackMuzzles, index)) {
+                        ++counts.fixedExits;
+                        location() << "fixed exit '" << bone->name << "'\n";
+                        CHECK(bone->parent == aim->parent);
+                        CHECK(rig.boneFlags.at(index) == 0);
+                    } else {
+                        checkParent("rack pitch", bone, pitch, pitch2);
+                    }
                 }
             }
         }
@@ -397,6 +449,10 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
               << " fixed=" << counts.fixed << " unmounted=" << counts.unmounted
               << " shared-yaw=" << counts.sharedYaw << " dual=" << counts.dual
               << " incomplete-rigs=" << counts.incompleteRigs
+              << " linked-pitch=" << counts.linkedPitches
+              << " independent-arms=" << counts.independentArms
+              << " rack-aim=" << counts.rackAim << " fixed-exits=" << counts.fixedExits
+              << " stationary-muzzles=" << counts.stationaryMuzzles
               << " racks=" << counts.racks << " rack-muzzles=" << counts.muzzles
               << " telescopes=" << counts.telescopes << " numeric=" << counts.numeric
               << " case-folded=" << counts.caseFolded << " missing=" << counts.missing
@@ -407,6 +463,7 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
     CHECK(missingMeshes == 0);
     CHECK(counts.turreted + counts.fixed > 0);
     CHECK(counts.incompleteRigs == 0);
+    CHECK(counts.hierarchy == 0);
     CHECK(counts.missing == 0);
     CHECK(counts.unresolved == 0);
 }

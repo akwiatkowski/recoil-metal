@@ -54,6 +54,8 @@ nextTurretSpec(const rm::unitdef::UnitDef& def, std::size_t first) {
             .yawBone = {.name = weapon.turretYawBone},
             .pitchBone = {.name = weapon.turretPitchBone},
             .muzzleBone = {.name = weapon.muzzleBone},
+            .racks = weapon.racks,
+            .rackSlavedToTurret = weapon.rackSlavedToTurret,
             .yawSlew = weapon.turretYawSpeedRadPerSecond,
             .pitchSlew = weapon.turretPitchSpeedRadPerSecond,
         };
@@ -71,8 +73,7 @@ nextTurretSpec(const rm::unitdef::UnitDef& def, std::size_t first) {
             spec.pitchMax =
                 (weapon.turretPitchDegrees + weapon.turretPitchRangeDegrees) * kDegToRad;
         }
-        // `TurretDualManipulators`: the second arm's trunnion and muzzle ride the
-        // same ring under the same two angles — only their bones are their own.
+        // The model determines whether both arms ride the same ring.
         if (weapon.turretDualManipulators) {
             spec.pitch2Bone = {.name = weapon.turretDualPitchBone};
             spec.muzzle2Bone = {.name = weapon.turretDualMuzzleBone};
@@ -89,10 +90,17 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
 
 static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
                                                    const rm::unitdef::UnitDef& def,
-                                                   const TurretRig& primary) {
+                                                   TurretRig& primary) {
     rm::SecondaryTurrets result;
     auto spec = nextTurretSpec(def, primary.weapon + 1);
-    if (!spec) return result;
+    const auto recordExits = [&](rm::BuilderAimRig& rig, std::size_t weapon) {
+        if (rig.rackMuzzles.empty()) return;
+        result.rackMuzzles.resize(weapon + 1);
+        result.rackMuzzles[weapon] = std::move(rig.rackMuzzles);
+    };
+    recordExits(primary.rig, primary.weapon);
+    const bool primaryJoints = primary.rig.independentArm || !primary.rig.linkedPitches.empty();
+    if (!spec && !primaryJoints) return result;
 
     // SCM lists parents first. The first marked bone is the physical joint,
     // regardless of name casing or how many weapon labels reference it.
@@ -100,6 +108,8 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
         std::size_t yaw = UnitScene::kNoBatch;
         std::size_t pitch = UnitScene::kNoBatch;
         bool dual = false;
+        bool linked = false;
+        bool independent = false;
     };
     std::vector<Axes> owners(model.bones.size());
     const auto claim = [&](const rm::BuilderAimRig& rig, std::size_t weapon,
@@ -115,37 +125,70 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
         }
         return owner;
     };
+    const auto claimExtra = [&](const rm::BuilderAimRig& rig, std::size_t weapon) {
+        for (const auto bone : rig.linkedPitches) {
+            if (owners[bone].pitch == UnitScene::kNoBatch) {
+                owners[bone].pitch = weapon;
+                owners[bone].linked = true;
+            }
+        }
+        if (rig.independentArm) {
+            auto& ring = owners[rig.independentArm->yaw];
+            auto& trunnion = owners[rig.independentArm->pitch];
+            if (ring.yaw == UnitScene::kNoBatch && trunnion.pitch == UnitScene::kNoBatch) {
+                ring.yaw = trunnion.pitch = weapon;
+                ring.independent = trunnion.independent = true;
+            }
+        }
+    };
     for (const auto flag : {rm::kTurretYawBone, rm::kTurretPitchBone, rm::kTurretPitch2Bone})
         claim(primary.rig, primary.weapon, flag);
+    claimExtra(primary.rig, primary.weapon);
 
     for (; spec; spec = nextTurretSpec(def, spec->second + 1)) {
         auto rig = rm::resolveTurretAim(model, spec->first);
         if (!rig.exists()) continue;
         const auto w = spec->second;
+        recordExits(rig, w);
         const auto yaw = claim(rig, w, rm::kTurretYawBone);
         const auto pitch = claim(rig, w, rm::kTurretPitchBone);
         const auto dual = claim(rig, w, rm::kTurretPitch2Bone);
-        if (yaw == w || pitch == w || dual == w)
+        if (yaw == w || pitch == w || dual == w) {
+            claimExtra(rig, w);
             result.mounts.push_back({w, yaw, std::move(rig)});
+        }
     }
-    if (result.mounts.empty()) return result;
+    if (result.mounts.empty() && !primaryJoints) return result;
 
     result.boneJoints.resize(model.bones.size());
     for (std::size_t bone = 0; bone < model.bones.size(); ++bone) {
         const int parent = model.bones[bone].parent;
         auto& joint = result.boneJoints[bone];
         if (parent >= 0) joint = result.boneJoints[static_cast<std::size_t>(parent)];
-        const auto append = [&](std::size_t weapon, std::uint32_t axis) {
-            if (weapon == UnitScene::kNoBatch || weapon == primary.weapon) return;
-            const auto mount = std::ranges::find(result.mounts, weapon,
-                                                 &rm::SecondaryTurrets::Mount::weapon);
-            result.joints.push_back({static_cast<std::size_t>(mount - result.mounts.begin()),
-                                     axis, joint});
+        const auto& axes = owners[bone];
+        const auto& pivot = model.bones[bone].globalOffset;
+        const auto append = [&](std::size_t weapon, std::uint32_t axis,
+                                const std::array<float, 3>& direction) {
+            result.joints.push_back({weapon, axis, joint, pivot, direction});
             joint = static_cast<std::uint32_t>(result.joints.size());
         };
-        append(owners[bone].yaw, rm::kTurretYawBone);
-        append(owners[bone].pitch, owners[bone].dual
-            ? rm::kTurretPitch2Bone | rm::kTurretYaw2Bone : rm::kTurretPitchBone);
+        const auto rigFor = [&](std::size_t weapon) -> const rm::BuilderAimRig& {
+            if (weapon == primary.weapon) return primary.rig;
+            return std::ranges::find(result.mounts, weapon, &rm::SecondaryTurrets::Mount::weapon)->rig;
+        };
+        if (axes.yaw != UnitScene::kNoBatch && (axes.yaw != primary.weapon || axes.independent)) {
+            append(axes.yaw, axes.independent ? rm::kTurretYawBone | rm::kTurretYaw2Bone
+                                              : rm::kTurretYawBone, rigFor(axes.yaw).yawAxis);
+        }
+        if (axes.pitch != UnitScene::kNoBatch
+            && (axes.pitch != primary.weapon || axes.independent || axes.linked)) {
+            const auto& rig = rigFor(axes.pitch);
+            if (axes.dual) append(axes.pitch, rm::kTurretYaw2Bone, rig.yawAxis);
+            if (axes.dual || axes.independent)
+                append(axes.pitch, rm::kTurretPitch2Bone, rig.pitch2Axis);
+            else
+                append(axes.pitch, rm::kTurretPitchBone, rig.pitchAxis);
+        }
     }
     return result;
 }
@@ -266,6 +309,18 @@ static rm::BuilderAimAngles interpolateAim(const UnitScene::SecondaryAim& pose, 
             mix(a.yaw2, b.yaw2), mix(a.pitch2, b.pitch2)};
 }
 
+static rm::BoneTransform poseJoint(const rm::SecondaryTurrets::Joint& joint,
+                                   rm::BuilderAimAngles angles, const rm::BoneTransform& parent) {
+    // The sim's second yaw is relative to the primary traverse. On a
+    // separate ring both angles turn about that ring, not the first one.
+    float angle = 0.0f;
+    if (joint.axis & rm::kTurretYawBone) angle += angles.yaw;
+    if (joint.axis & rm::kTurretYaw2Bone) angle += angles.yaw2;
+    if (joint.axis & rm::kTurretPitchBone) angle += angles.pitch;
+    if (joint.axis & rm::kTurretPitch2Bone) angle += angles.pitch2;
+    return rm::rotateJoint(parent, joint.pivot, joint.direction, angle);
+}
+
 void UnitScene::gatherSecondaryTurrets(float alpha, std::span<const sim::UnitId> currentUnits) {
     for (std::size_t b = 0; b < batches.size(); ++b) {
         auto& batch = batches[b];
@@ -274,56 +329,60 @@ void UnitScene::gatherSecondaryTurrets(float alpha, std::span<const sim::UnitId>
         auto& palette = batch.secondaryPoses;
         palette.clear();
         palette.reserve(drawSlotOf[b].size() * turrets.joints.size());
-        for (const auto slot : drawSlotOf[b]) {
+        for (std::size_t i = 0; i < drawSlotOf[b].size(); ++i) {
+            const auto slot = drawSlotOf[b][i];
             const auto found = secondaryAim.find(slot);
-            if (found == secondaryAim.end() || found->second.id != store.idAt(slot)) {
-                palette.resize(palette.size() + turrets.joints.size());
-                continue;
-            }
-            auto& poses = found->second;
-            const float blend = std::ranges::find(currentUnits, poses.id) != currentUnits.end()
-                                    ? 1.0f : alpha;
-            for (const auto& mount : turrets.mounts) {
-                if (mount.weapon >= poses.byWeapon.size()) continue;
-                auto& pose = poses.byWeapon[mount.weapon];
-                pose.shown = interpolateAim(pose, blend);
+            auto* poses = found != secondaryAim.end() && found->second.id == store.idAt(slot)
+                ? &found->second : nullptr;
+            if (poses) {
+                const float blend = std::ranges::find(currentUnits, poses->id) != currentUnits.end()
+                                        ? 1.0f : alpha;
+                for (const auto& mount : turrets.mounts) {
+                    if (mount.weapon >= poses->byWeapon.size()) continue;
+                    auto& pose = poses->byWeapon[mount.weapon];
+                    pose.shown = interpolateAim(pose, blend);
+                }
             }
 
-            // Parent-first, in model space. All vertices below a joint share
-            // this result; animation still runs before the joint on the GPU.
+            // Parent-first, in model space. The primary's extra joints read
+            // the same interpolated instance as the shader, even without a
+            // secondary target tracker.
+            const auto& instance = drawScratch[b][i];
             const auto base = palette.size();
             for (const auto& joint : turrets.joints) {
-                const auto& mount = turrets.mounts[joint.mount];
-                const auto& rig = mount.rig;
-                const auto angles = mount.weapon < poses.byWeapon.size()
-                    ? poses.byWeapon[mount.weapon].shown : rm::BuilderAimAngles{};
-                auto transform = joint.parent ? palette[base + joint.parent - 1]
-                                              : rm::BoneTransform{};
-                if (joint.axis == rm::kTurretYawBone) {
-                    transform = rm::rotateJoint(transform, rig.yawPivot, rig.yawAxis, angles.yaw);
-                } else if (joint.axis == rm::kTurretPitchBone) {
-                    transform = rm::rotateJoint(transform, rig.pitchPivot, rig.pitchAxis, angles.pitch);
-                } else {
-                    transform = rm::rotateJoint(transform, rig.pitch2Pivot, rig.yawAxis, angles.yaw2);
-                    transform = rm::rotateJoint(transform, rig.pitch2Pivot, rig.pitch2Axis, angles.pitch2);
+                rm::BuilderAimAngles angles{};
+                if (joint.weapon == batch.turretWeapon) {
+                    angles = {instance.turretYaw, instance.turretPitch,
+                              instance.turretYaw2, instance.turretPitch2};
+                } else if (poses && joint.weapon < poses->byWeapon.size()) {
+                    angles = poses->byWeapon[joint.weapon].shown;
                 }
-                palette.push_back(transform);
+                const auto parent = joint.parent ? palette[base + joint.parent - 1]
+                                                 : rm::BoneTransform{};
+                palette.push_back(poseJoint(joint, angles, parent));
             }
         }
     }
 }
 
-void UnitScene::poseSecondaryMuzzle(std::array<float, 3>& point,
-                                    const rm::SecondaryTurrets& turrets, std::size_t bone,
-                                    sim::UnitId id, bool drawn) const {
+void UnitScene::poseSecondaryMuzzle(std::array<float, 3>& point, const rm::UnitBatch& batch,
+                                    std::size_t bone, sim::UnitId id, bool drawn,
+                                    rm::BuilderAimAngles primary) const {
+    const auto& turrets = batch.secondaryTurrets;
     const auto found = secondaryAim.find(id.index);
-    if (found == secondaryAim.end() || found->second.id != id) return;
     for (auto index = turrets.boneJoints[bone]; index != 0;) {
         const auto& joint = turrets.joints[index - 1];
-        const auto& mount = turrets.mounts[joint.mount];
-        const auto& pose = found->second.byWeapon[mount.weapon];
-        point = rm::applyBuilderAim(point, joint.axis, mount.rig,
-                                    drawn ? pose.shown : pose.current);
+        rm::BuilderAimAngles angles{};
+        if (joint.weapon == batch.turretWeapon) {
+            angles = primary;
+        } else if (found != secondaryAim.end() && found->second.id == id
+                   && joint.weapon < found->second.byWeapon.size()) {
+            const auto& pose = found->second.byWeapon[joint.weapon];
+            angles = drawn ? pose.shown : pose.current;
+        }
+        const auto transform = poseJoint(joint, angles, {});
+        point = rm::rotateByQuaternion(transform.rotation, point);
+        for (std::size_t axis = 0; axis < 3; ++axis) point[axis] += transform.translation[axis];
         index = joint.parent;
     }
 }

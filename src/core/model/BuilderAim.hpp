@@ -73,6 +73,15 @@ struct BuilderAimRig {
     bool hasPitch2 = false;
     std::array<float, 3> aimDir2{{0.0f, 0.0f, 1.0f}};
 
+    // These joints need their own pivots, not the primary shader's two.
+    std::vector<std::size_t> linkedPitches;
+    struct IndependentArm {
+        std::size_t yaw, pitch;
+    };
+    std::optional<IndependentArm> independentArm;
+    // Physical exits when the aim marker is not on the firing branch.
+    std::vector<std::size_t> rackMuzzles;
+
     [[nodiscard]] bool exists() const noexcept { return !boneFlags.empty(); }
 };
 
@@ -106,6 +115,8 @@ struct TurretAimSpec {
     /// aim controller.
     unitdef::BoneRef pitch2Bone;
     unitdef::BoneRef muzzle2Bone;
+    std::span<const unitdef::WeaponRack> racks{};
+    bool rackSlavedToTurret = false;
     float yawMin = -3.14159265f;
     float yawMax = 3.14159265f;
     float yawSlew = 6.2831853f;

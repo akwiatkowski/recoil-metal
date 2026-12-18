@@ -107,8 +107,8 @@ struct UnitScene {
     std::vector<std::pair<rm::sim::Event, rm::TickIndex>> trialAlignmentShots;
     void logTrialAlignment();
 
-    /// The posed tip of one weapon's muzzle — `muzzleIndex` 1 names the dual
-    /// manipulator's barrel. Tick consumers use the simulation pose. For a live
+    /// The posed tip of one weapon's muzzle. After the primary tip, indices
+    /// select the dual arm or linked exits. Tick consumers use the simulation pose. For a live
     /// frame, use the very instance sent to Metal, including its interpolated hull.
     [[nodiscard]] std::optional<std::array<float,3>> weaponMuzzle(rm::sim::UnitId id,
                                                                 std::string_view key,
@@ -151,7 +151,14 @@ struct UnitScene {
                     std::uint32_t flags = primary ? rm::kTurretYawBone
                         | (second ? rm::kTurretPitch2Bone : rm::kTurretPitchBone) : 0U;
                     std::size_t muzzleBone = drawn.model->bones.size();
-                    if (!boneName.empty()) {
+                    const auto& exits = drawn.secondaryTurrets.rackMuzzles;
+                    if (wi < exits.size() && !exits[wi].empty()) {
+                        muzzleBone = exits[wi][static_cast<std::size_t>(muzzleIndex) % exits[wi].size()];
+                        const auto& offset = drawn.model->bones[muzzleBone].globalOffset;
+                        local = {offset[0] * scale, offset[1] * scale, offset[2] * scale};
+                        flags = muzzleBone < drawn.turretAim.boneFlags.size()
+                            ? drawn.turretAim.boneFlags[muzzleBone] : 0U;
+                    } else if (!boneName.empty()) {
                         for (std::size_t bone = 0; bone < drawn.model->bones.size();
                              ++bone) {
                             const std::string& have = drawn.model->bones[bone].name;
@@ -192,8 +199,7 @@ struct UnitScene {
                     // A secondary barrel may still ride the primary yaw ring.
                     // Pose its own joints first, just as the vertex shader does.
                     if (muzzleBone < drawn.secondaryTurrets.boneJoints.size()) {
-                        poseSecondaryMuzzle(mesh, drawn.secondaryTurrets, muzzleBone, id,
-                                            drawnPose != nullptr);
+                        poseSecondaryMuzzle(mesh, drawn, muzzleBone, id, drawnPose != nullptr, angles);
                     }
                     std::array<float,3> posed =
                         rm::applyBuilderAim(mesh, flags, drawn.turretAim, angles);
@@ -258,6 +264,17 @@ struct UnitScene {
         return std::nullopt;
     }
 
+    /// The simulation can aim at a marker between tubes. A flash and the
+    /// first ribbon segment must instead agree on the physical barrel.
+    [[nodiscard]] bool separateExit(rm::UnitTypeIndex type, std::size_t weapon, int muzzle) const {
+        const auto batch = batchOf(type);
+        if (batch >= batches.size()) return false;
+        const auto& rig = batches[batch];
+        const auto& exits = rig.secondaryTurrets.rackMuzzles;
+        return (muzzle == 1 && rig.turretAim.independentArm)
+            || (weapon < exits.size() && !exits[weapon].empty());
+    }
+
     [[nodiscard]] rm::sim::Event combatVisualEvent(rm::sim::Event event) const {
         if (event.kind != rm::sim::EventKind::WeaponFired
             && event.kind != rm::sim::EventKind::BeamFired) {
@@ -277,11 +294,9 @@ struct UnitScene {
                                              : def->name + ":" + def->weapons[wi].label != event.visualId) {
                 continue;
             }
-            // The mounted weapon's launch already wrote the POSED muzzle into
-            // `at2` — the exact fixed-point point the shot left from, barrel
-            // and all. Re-posing here would only approximate it back. A fixed
-            // weapon's `at2` is still the hull, so pose its offset the old way.
-            if (!(mount.present && mount.weapon == wi)) {
+            // Keep the exact fixed-point launch unless a separate ring or
+            // a physical rack exit differs from the sim's aim marker.
+            if (!(mount.present && mount.weapon == wi) || separateExit(type, wi, event.visualMuzzleIndex)) {
                 if (const auto position = weaponMuzzle(event.unit, event.visualId,
                         event.visualMuzzleIndex, nullptr, static_cast<int>(wi)))
                     for (std::size_t axis=0; axis<3; ++axis)
@@ -292,13 +307,41 @@ struct UnitScene {
         return event;
     }
 
+    /// One gameplay notification can fire several linked racks. Expand only
+    /// the presentation list, never the damage, audio or reload queues.
+    void appendLinkedFlashes(std::vector<rm::sim::Event>& shots) const {
+        const auto count = shots.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& shot = shots[i];
+            if (shot.kind != rm::sim::EventKind::WeaponFired || shot.visualWeaponIndex < 0
+                || !store.alive(shot.unit)) continue;
+            const auto type = store.typeAt(shot.unit.index);
+            const auto batch = batchOf(type);
+            if (batch >= batches.size()) continue;
+            const auto& exits = batches[batch].secondaryTurrets.rackMuzzles;
+            const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
+            if (wi >= exits.size() || exits[wi].size() < 2) continue;
+            const auto& gun = catalog.def(type)->weapons[wi];
+            if (!gun.rackFireTogether || gun.racks.size() != exits[wi].size()) continue;
+            const auto fired = shot.visualMuzzleIndex % exits[wi].size();
+            for (std::size_t exit = 0; exit < exits[wi].size(); ++exit) {
+                if (exit == fired) continue;
+                // push_back can relocate shots; re-fetch by index for every exit.
+                auto flash = shots[i];
+                flash.visualMuzzleIndex = static_cast<std::uint8_t>(exit);
+                shots.push_back(combatVisualEvent(std::move(flash)));
+            }
+        }
+    }
+
     /// The posed barrel tip a new ribbon trail reaches back to, by projectile.
     /// Resolves the shooter's weapon from the projectile it loosed and answers
     /// through weaponMuzzle — turret slew included. Null when the shooter is
     /// gone, the weapon is unknown, or no muzzle resolved: the trail keeps the
     /// sim's own visual origin then.
     [[nodiscard]] std::optional<std::array<float,3>> trailOrigin(
-        rm::sim::UnitId id, std::string_view projectileKey, int weaponIndex = -1) const {
+        rm::sim::UnitId id, std::string_view projectileKey, int weaponIndex = -1,
+        int muzzleIndex = 0) const {
         if (!store.alive(id)) return std::nullopt;
         const auto* def = catalog.def(store.typeAt(id.index));
         if (!def) return std::nullopt;
@@ -311,10 +354,9 @@ struct UnitScene {
                 // `visualOrigin` — the EXACT posed muzzle, dual barrel and all,
                 // which no re-pose here could improve on. Deferring lets the
                 // trail start there rather than guessing which barrel fired.
-                if (mount.present && mount.weapon == wi) {
-                    return std::nullopt;
-                }
-                return weaponMuzzle(id, {}, 0, nullptr, static_cast<int>(wi));
+                if (mount.present && mount.weapon == wi
+                    && !separateExit(store.typeAt(id.index), wi, muzzleIndex)) return std::nullopt;
+                return weaponMuzzle(id, {}, muzzleIndex, nullptr, static_cast<int>(wi));
             }
         }
         return std::nullopt;
@@ -544,8 +586,9 @@ struct UnitScene {
     std::unordered_map<rm::UnitIndex, TurretPoses> secondaryAim;
     void advanceSecondaryTurrets(rm::TickIndex tick);
     void gatherSecondaryTurrets(float alpha, std::span<const rm::sim::UnitId> currentUnits);
-    void poseSecondaryMuzzle(std::array<float, 3>& point, const rm::SecondaryTurrets& turrets,
-                             std::size_t bone, rm::sim::UnitId id, bool drawn) const;
+    void poseSecondaryMuzzle(std::array<float, 3>& point, const rm::UnitBatch& batch,
+                             std::size_t bone, sim::UnitId id, bool drawn,
+                             rm::BuilderAimAngles primary) const;
 
     /// The drawn recoil slide per slot — one `RecoilSlide` (rack + telescope
     /// channels), each 0 at rest to 1 fully kicked. Kicked by WeaponFired in

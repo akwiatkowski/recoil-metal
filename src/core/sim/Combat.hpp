@@ -205,6 +205,7 @@ struct Projectile {
     std::array<Fx, 3> visualOrigin{};
     /// Trail attachment when several weapons share the same projectile definition.
     int visualWeaponIndex = -1;
+    std::uint8_t visualMuzzleIndex = 0; ///< Exit at launch, before the next barrel takes over.
     /// Presentation identity, assigned by ProjectileTrails the first time it sees the shot
     /// and never by the sim. Zero until then. The projectile list compacts on impact, so an
     /// index cannot name a shot across ticks; this can.

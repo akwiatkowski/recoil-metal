@@ -2288,6 +2288,8 @@ int runWindowed(const Session& session) {
                 // per-tick notification (Events.hpp): the next advanceMatch clears the
                 // queue, so this tick's shots are visible now or never.
                 gatherVisibleEvents(visibleEvents, units);
+                const auto audibleEvents = visibleEvents.size();
+                units.appendLinkedFlashes(visibleEvents);
                 units.updateCombatAttachments();
                 const simd_float3 cameraEye = window.camera().eye();
                 const std::array<float,3> eyeElmos{cameraEye.x, cameraEye.y, cameraEye.z};
@@ -2309,6 +2311,7 @@ int runWindowed(const Session& session) {
                         return units.terrainTypeGrid.at(x, z);
                     },
                     &eyeElmos, units.waterLevelForEffects());
+                visibleEvents.resize(audibleEvents);
 
                 // ...and as SOUND, from the same per-tick queue for the same reason. The
                 // listener rides the camera every tick, so panning follows the view.
@@ -2332,7 +2335,8 @@ int runWindowed(const Session& session) {
                 units.projectileTrails.update(units.projectiles, units.weaponVisuals,
                     gAppTickRate.secondsPerTick(),
                     [&](const rm::sim::Projectile& shot) {
-                        return units.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex);
+                        return units.trailOrigin(shot.firedBy, shot.visualId, shot.visualWeaponIndex,
+                                                 shot.visualMuzzleIndex);
                     });
 
                 // The match, announced once. The frame loop draws the fight rather than

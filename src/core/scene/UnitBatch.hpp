@@ -69,8 +69,8 @@ struct TexturePair {
         return 0;
     }
 }
-/// Only joints not already driven by the primary mount. One joint per physical
-/// axis, even when several weapon labels name the same ring or trunnion.
+/// Joints beyond the primary shader pivots. A linked barrel can use the
+/// primary weapon's angles here without sharing its trunnion.
 struct SecondaryTurrets {
     struct Mount {
         std::size_t weapon;
@@ -78,14 +78,18 @@ struct SecondaryTurrets {
         BuilderAimRig rig;
     };
     struct Joint {
-        std::size_t mount;
+        std::size_t weapon;
         std::uint32_t axis;
         std::uint32_t parent;
+        std::array<float, 3> pivot;
+        std::array<float, 3> direction;
     };
     std::vector<Mount> mounts;
     std::vector<Joint> joints;
     /// One-based into joints; zero means this bone has no secondary motion.
     std::vector<std::uint32_t> boneJoints;
+    /// Per-weapon exits for aim-only markers, including aliases of another gun.
+    std::vector<std::vector<std::size_t>> rackMuzzles;
 };
 
 // One model and the instances to draw it at — the unit of work a renderer

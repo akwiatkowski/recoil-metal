@@ -461,6 +461,14 @@ struct Weapon {
     std::optional<std::array<float,3>> visualMuzzle2Offset;
     std::vector<WeaponRack> racks; ///< All authored launch exits, in salvo order.
     bool rackSlavedToTurret = false;
+    bool rackFireTogether = false;
+
+    /// A delayed salvo consumes one exit per beat; an instantaneous volley
+    /// advances within the trigger pull (defaultweapons.lua, muzzle salvo loop).
+    [[nodiscard]] std::uint8_t salvoExit(int remaining, int shot) const noexcept {
+        const int ordinal = remaining > 0 ? burstSize - remaining : shot;
+        return static_cast<std::uint8_t>(ordinal);
+    }
     std::string recoilBone;       ///< first rack's `RackBone`
     float recoilDistanceMesh = 0.0f;  ///< as-authored `RackRecoilDistance` (negative = backward); 0 = no recoil
     float recoilReturnSpeedMeshPerSecond = 0.0f;  ///< 0 = unauthored (only 6 weapons state one)
