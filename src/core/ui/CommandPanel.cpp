@@ -106,6 +106,7 @@ commandAvailability(std::span<const unitdef::UnitDef* const> selection) noexcept
         case sim::CommandKind::ToggleFactoryRepeat:
         case sim::CommandKind::ToggleProduction:
         case sim::CommandKind::CancelFactoryBuild:
+        case sim::CommandKind::AdvanceFactoryBuild:
         case sim::CommandKind::Script:
         case sim::CommandKind::ReclaimUnit:  // reached through Reclaim's descriptor, not its own
         case sim::CommandKind::Capture:  // no rack cell yet; issued through its own order path

@@ -87,6 +87,21 @@ TEST_CASE("every production entry has a reachable cancellation target across pag
     CHECK_FALSE(rm::ui::productionCancelAt(rect, view, first.x + 1, first.y + 1));
 }
 
+TEST_CASE("UP protects the active head but crosses production pages", "[ui][production]") {
+    const rm::ui::Rect rect{100, 50, 320, 154};
+    auto view = factoryWith(6);
+    const auto first = rm::ui::productionPage(rect, view.queue.size());
+    CHECK(rm::ui::productionAdvanceRect(rect, view, first, 0).width == 0.0f);
+    CHECK(rm::ui::productionAdvanceRect(rect, view, first, 1).width == 0.0f);
+    const auto second = rm::ui::productionPage(rect, view.queue.size(), 1);
+    const auto up = rm::ui::productionAdvanceRect(rect, view, second, 0);
+    REQUIRE(up.width > 0.0f);
+    CHECK(up.right() < rm::ui::productionCancelRect(rect, 0).x);
+    CHECK(rm::ui::productionAdvanceRect(rect, view, second, 1).width == 0.0f);
+    view.canRepeat = false; // Extractor upgrade chains are not independent products.
+    CHECK(rm::ui::productionAdvanceRect(rect, view, second, 0).width == 0.0f);
+}
+
 TEST_CASE("production paging shares bounds and stops at each end", "[ui][production]") {
     constexpr rm::ui::Rect rect{100, 50, 320, 154};
     const auto view = factoryWith(12);
@@ -143,8 +158,8 @@ TEST_CASE("every order gets a row when they fit, and a count on the right", "[ui
                                   rm::ui::Rect{0, 0, 320, 154}, view);
 
     // Title, three product names, Clear Queue, each row's CANCEL, and the
-    // priority cell's NORMAL.
-    CHECK(glyphsIn(out.label) == 12 + 3 * 6 + 11 + 3 * 6 + 6);
+    // priority cell's NORMAL and the last pending row's UP.
+    CHECK(glyphsIn(out.label) == 12 + 3 * 6 + 11 + 3 * 6 + 6 + 2);
     // "REPEAT OFF" (10) plus three counts on the readout layer.
     CHECK(glyphsIn(out.foregroundReadout) == 10 + 3 * 2);
     // The well and its half fill, on top of the panel's own chrome.

@@ -1797,6 +1797,115 @@ TEST_CASE("production queued on a factory under construction stacks on the found
     CHECK(queued[2].buildType() == productType);
 }
 
+TEST_CASE("advancing a factory product edits only the addressed pending queue", "[factory-advance]") {
+    const auto field = flatField();
+    const rm::sim::Terrain terrain{field};
+    const auto grid = rm::sim::buildPassability(field, 0.0f, 60.0f, 0.0f);
+    rm::test::Roster roster;
+    rm::unitdef::UnitDef factory;
+    factory.name = "factory";
+    factory.categories = {"FACTORY"};
+    factory.buildRate = 10.0f;
+    factory.buildableCategory = {{"PRODUCT"}};
+    const auto factoryType = roster.addType(factory);
+    auto product = walkerDef();
+    product.categories = {"PRODUCT"};
+    product.buildTime = rm::sim::magFromFloat(100.0f);
+    product.name = "scout";
+    const auto scout = roster.addType(product);
+    product.name = "tank";
+    const auto tank = roster.addType(product);
+    product.name = "engineer";
+    const auto engineer = roster.addType(product);
+    const auto first = roster.add(factoryType, 40.0f, 40.0f, 0, 100.0f);
+    const auto second = roster.add(factoryType, 80.0f, 40.0f, 0, 100.0f);
+    auto armies = rm::sim::freeForAll(2);
+    const auto players = rm::sim::onePlayerPerArmy(2, 0);
+    std::vector<rm::sim::Construction> building;
+    const auto apply = [&](const CommandIssue& issue) {
+        return rm::sim::applyCommand(issue, roster.store, roster.catalog, players, armies,
+                                     terrain, [&grid](UnitId) { return &grid; }, roster.rate,
+                                     &building);
+    };
+    const std::array products{scout, tank, engineer, tank};
+    for (std::uint32_t i = 0; i < products.size(); ++i) {
+        REQUIRE(apply({.source = 0, .id = rm::commandId(0, i), .kind = CommandKind::Build,
+                       .queued = i != 0, .units = {first, second}, .buildType = products[i]}));
+    }
+    const auto active = rm::commandId(0, 0);
+    const auto firstTank = rm::commandId(0, 1);
+    const auto selected = rm::commandId(0, 2);
+    const auto lastTank = rm::commandId(0, 3);
+    const auto& queue = roster.store.orders()[first.index];
+    const auto& sibling = roster.store.orders()[second.index].entries();
+    const rm::sim::Match match{.armies = armies, .economies = {}, .passability = {},
+                               .commandersEver = {}};
+    const auto before = rm::sim::hashMatch(roster.store, match);
+    CommandIssue advance{.source = 0, .id = rm::commandId(0, 4),
+                         .kind = CommandKind::AdvanceFactoryBuild, .units = {first},
+                         .cancelCommandId = selected};
+
+    SECTION("active, first pending, stale and unauthorized requests change nothing") {
+        for (auto target : {active, firstTank, rm::commandId(0, 99), rm::kInvalidCommandId}) {
+            advance.cancelCommandId = target;
+            CHECK_FALSE(apply(advance));
+        }
+        advance.cancelCommandId = selected;
+        advance.source = 1;
+        advance.player = 1;
+        advance.id = rm::commandId(1, 0);
+        CHECK_FALSE(apply(advance));
+        CHECK(rm::sim::hashMatch(roster.store, match) == before);
+        return;
+    }
+
+    SECTION("one adjacent swap preserves identities and drives actual completion") {
+        const auto serial = roster.store.nextCommandSerial();
+        REQUIRE(apply(advance).accepted == std::vector{first});
+        CHECK(roster.store.nextCommandSerial() == serial);
+        CHECK(rm::sim::hashMatch(roster.store, match) != before);
+        REQUIRE(queue.size() == 4);
+        REQUIRE(queue.active());
+        CHECK(queue.active()->payload().id == active);
+        CHECK(queue.entries()[1].payload().id == selected);
+        CHECK(queue.entries()[2].payload().id == firstTank);
+        CHECK(queue.entries()[3].payload().id == lastTank);
+        REQUIRE(sibling.size() == 4);
+        CHECK(&queue.entries()[1].payload() == &sibling[2].payload());
+        CHECK(&queue.entries()[2].payload() == &sibling[1].payload());
+
+        // Only the sibling can still advance this shared build.
+        advance.id = rm::commandId(0, 5);
+        advance.units = {second, first, second};
+        CHECK(apply(advance).accepted == std::vector{second});
+        CHECK(sibling[1].payload().id == selected);
+        REQUIRE(apply({.source = 0, .id = rm::commandId(0, 6),
+                       .kind = CommandKind::CancelFactoryBuild, .units = {first},
+                       .cancelCommandId = firstTank}));
+        REQUIRE(queue.size() == 3);
+        CHECK(queue.entries()[2].payload().id == lastTank);
+        CHECK(sibling[2].payload().id == firstTank);
+
+        const std::array grids{&grid, &grid, &grid, &grid};
+        std::vector<rm::sim::Construction> finished;
+        for (auto expected : {active, selected, lastTank}) {
+            REQUIRE(queue.active());
+            CHECK(queue.active()->payload().id == expected);
+            auto* work = rm::sim::activeConstruction(building, first);
+            REQUIRE(work);
+            work->buildTimeRemaining = rm::sim::magFromFloat(0.5f);
+            (void)rm::sim::advanceOrders(roster.store, roster.catalog, terrain, grids,
+                                         roster.rate, &building, nullptr, nullptr, &finished);
+        }
+        REQUIRE(finished.size() == 3);
+        CHECK(finished[0].blueprintIndex == scout);
+        CHECK(finished[1].blueprintIndex == engineer);
+        CHECK(finished[2].blueprintIndex == tank);
+        CHECK(queue.empty());
+        CHECK(sibling.size() == 4);
+    }
+}
+
 TEST_CASE("factory repeat consumes a shared count before cycling mobile production") {
     const rm::HeightField field = flatField();
     const rm::sim::Terrain terrain{field};
@@ -2403,6 +2512,13 @@ TEST_CASE("a guarding factory completion retires the first of identical own buil
     const auto started = std::ranges::find(building, guard, &rm::sim::Construction::builder);
     REQUIRE(started != building.end());
     started->buildTimeRemaining = rm::sim::magFromFloat(0.5f);
+
+    SECTION("a pending product cannot pass the build running behind Guard") {
+        CHECK_FALSE(apply({.source = 0, .id = rm::commandId(0, 104),
+                           .kind = CommandKind::AdvanceFactoryBuild, .units = {guard},
+                           .cancelCommandId = second.id}));
+        CHECK(roster.store.orders()[guard.index].entries().back().payload().id == second.id);
+    }
 
     SECTION("without repeat") {
         (void)rm::sim::advanceOrders(roster.store, roster.catalog, terrain, grids, roster.rate,

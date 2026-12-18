@@ -78,6 +78,7 @@ namespace {
         return CommandKind::CycleTargetFocus;
     }
     if (name == "cancel-factory-build") return CommandKind::CancelFactoryBuild;
+    if (name == "advance-factory-build") return CommandKind::AdvanceFactoryBuild;
     if (name == "repair") {
         return CommandKind::Repair;
     }
@@ -146,7 +147,7 @@ template <typename To, typename From>
 } // namespace
 
 bool CommandLog::record(CommandIssue issue) {
-    if (!validCancellation(issue) || issue.source == kInvalidCommandSource || issue.id == kInvalidCommandId
+    if (!validQueueEditTarget(issue) || issue.source == kInvalidCommandSource || issue.id == kInvalidCommandId
         || commandSource(issue.id) != issue.source
         || issue.player != static_cast<PlayerIndex>(issue.source) || issue.count == 0
         || !canonicalUnits(issue.units)

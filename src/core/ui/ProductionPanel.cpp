@@ -67,6 +67,16 @@ Rect productionCancelRect(const Rect& rect, std::size_t row) noexcept {
             kCancelWidth, 15.0f};
 }
 
+Rect productionAdvanceRect(const Rect& rect, const ProductionView& view,
+                           const ProductionPage& page, std::size_t row) noexcept {
+    const auto index = page.first + row;
+    if (!view.canRepeat || row >= page.shown || index < 2
+        || view.queue[index].commandId == kInvalidCommandId) return {};
+    const Rect cancel = productionCancelRect(rect, row);
+    constexpr float width = 28; // UP plus the same text inset as CANCEL
+    return {cancel.x - width - 2, cancel.y, width, cancel.height};
+}
+
 Rect productionPageButtonRect(const Rect& rect, bool next) noexcept {
     const auto clear = productionClearRect(rect, true);
     constexpr float width = 22.0f;
@@ -231,19 +241,25 @@ void appendProductionPanel(Geometry& out, const text::Font& labelFont,
     for (std::size_t row = 0; row < page.shown; ++row) {
         const auto i = page.first + row;
         const ProductionEntry& entry = view.queue[i];
+        const auto up = productionAdvanceRect(rect, view, page, row);
         const auto cancel = productionCancelRect(rect, row);
+        const float controls = up.width > 0 ? up.x : cancel.x;
+        if (up.width > 0) {
+            text::appendRect(out.chrome, labelFont, up.x, up.y, up.width, up.height, theme.well);
+            (void)text::appendText(out.label, labelFont.glyphs, "UP", up.x + 4, baseline, kInk);
+        }
         text::appendRect(out.chrome, labelFont, cancel.x, cancel.y, cancel.width,
                          cancel.height, theme.well);
         (void)text::appendText(out.label, labelFont.glyphs, "CANCEL", cancel.x + 4, baseline,
             entry.commandId == kInvalidCommandId ? theme.label : kInk);
         const std::string count = readoutFont.usable()
             ? fitLine(readoutFont.glyphs, "x" + std::to_string(entry.count),
-                      std::max(0.0f, cancel.x - rect.x - 2 * kInset))
+                      std::max(0.0f, controls - rect.x - 2 * kInset))
             : std::string{};
         const float countWidth = readoutFont.usable()
                                    ? text::measureText(readoutFont.glyphs, count)
                                    : 0.0f;
-        const float nameWidth = rect.width - kInset * 3.0f - kCancelWidth
+        const float nameWidth = controls - rect.x - kInset * 2.0f
                               - (readoutFont.usable() ? countWidth + kInset : 0.0f);
         const std::string name = fitLine(labelFont.glyphs,
                                          entry.name.empty() ? entry.id : entry.name, nameWidth);
@@ -251,7 +267,7 @@ void appendProductionPanel(Geometry& out, const text::Font& labelFont,
                                i == 0 ? kInk : theme.label);
         if (readoutFont.usable()) {
             (void)text::appendText(out.foregroundReadout, readoutFont.glyphs, count,
-                                   cancel.x - kInset - countWidth, baseline, kInk);
+                                   controls - kInset - countWidth, baseline, kInk);
         }
         baseline += kRowPitch;
     }

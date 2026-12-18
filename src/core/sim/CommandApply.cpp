@@ -1157,7 +1157,7 @@ ApplyCommandResult applyCommand(const CommandIssue& issued, UnitStore& store,
                                  std::vector<EnhancementWork>* enhancements) {
     const CommandIssue issue = onBuildGrid(issued, catalog, terrain);
     ApplyCommandResult result;
-    if (!validCancellation(issue) || issue.source == kInvalidCommandSource || issue.id == kInvalidCommandId
+    if (!validQueueEditTarget(issue) || issue.source == kInvalidCommandSource || issue.id == kInvalidCommandId
         || issue.player != static_cast<PlayerIndex>(issue.source)
         || commandSource(issue.id) != issue.source || issue.count == 0
         || playerFor(issue.player, players) == nullptr || store.commandIdLive(issue.id)
@@ -1500,12 +1500,23 @@ ApplyCommandResult applyCommand(const CommandIssue& issued, UnitStore& store,
     const Fx facingCos = fxCos(formationFacing);
 
     result.accepted.reserve(canonical.size());
-    if (issue.kind == CommandKind::CancelFactoryBuild) {
+    if (isFactoryQueueEdit(issue.kind)) {
         for (const UnitId unit : canonical) {
             if (!store.alive(unit) || !authorised(*issuer, store, unit, armies)) continue;
             const auto* factory = catalog.def(store.typeAt(unit.index));
             if (factory == nullptr || !factory->isBuilder() || factory->isMobile()) continue;
             auto& queue = store.orders()[unit.index];
+            if (issue.kind == CommandKind::AdvanceFactoryBuild) {
+                if (!factory->hasCategory("FACTORY")) continue;
+                const auto* head = queue.active();
+                const auto* work = building && head && isGuardCommand(head->kind())
+                    ? activeConstruction(*building, unit) : nullptr;
+                if (queue.advanceFactoryBuild(issue.cancelCommandId, catalog,
+                                              work ? work->retainedCommandId : kInvalidCommandId)) {
+                    result.accepted.push_back(unit);
+                }
+                continue;
+            }
             const auto found = std::ranges::find_if(queue.entries(), [&](const QueuedCommand& entry) {
                 return entry.kind() == CommandKind::Build
                     && entry.payload().id == issue.cancelCommandId;
@@ -2043,7 +2054,7 @@ bool applyCommand(const Command& ordered, UnitStore& store, const UnitCatalog& c
                    std::vector<EnhancementWork>* enhancements) {
     const Command command = onBuildGrid(ordered, catalog, terrain);
     if (command.player >= static_cast<PlayerIndex>(kInvalidCommandSource)
-        || command.kind == CommandKind::Script) {
+        || command.kind == CommandKind::Script || isFactoryQueueEdit(command.kind)) {
         return false;
     }
     const CommandSource source = static_cast<CommandSource>(command.player);

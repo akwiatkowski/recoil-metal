@@ -2663,6 +2663,7 @@ bool startCommand(const Command& command, UnitStore& store, const UnitCatalog& c
     case CommandKind::CycleRetreatThreshold:
     case CommandKind::CycleTargetFocus:
     case CommandKind::CancelFactoryBuild:
+    case CommandKind::AdvanceFactoryBuild:
     case CommandKind::SiloBuildTactical:
     case CommandKind::SiloBuildNuke:
     case CommandKind::ToggleSiloAuto:

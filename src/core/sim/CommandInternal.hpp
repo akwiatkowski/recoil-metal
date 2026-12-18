@@ -24,8 +24,8 @@ struct MoveState;
 /// canonical order every intake path (buffer, apply, log record) agrees on.
 void canonicalizeUnits(std::vector<UnitId>& units);
 
-/// Whether the cancellation link is coherent: `CancelFactoryBuild` iff a command id is named.
-[[nodiscard]] bool validCancellation(const CommandIssue& issue) noexcept;
+/// Only factory queue edits name an existing build, and both require its ID.
+[[nodiscard]] bool validQueueEditTarget(const CommandIssue& issue) noexcept;
 
 /// Assist/guard target predicates, shared because the same "is this a legal target" answer is
 /// asked at apply time AND again when the queue head reaches the order (`startCommand`).

@@ -18,6 +18,8 @@ mise exec -- make test-opening-ui BUILD="$b"
 mise exec -- make test-economy-ui BUILD="$b"
 # S: use a real scout and an unarmed enemy fixture.
 mise exec -- make test-scout-ui BUILD="$b"
+# Q: queue four products, advance the third, cancel the last and observe completion.
+mise exec -- make test-queue-ui BUILD="$b"
 # A: native Attack through destruction, separate from N's cancellation checks.
 mise exec -- make test-attack-ui BUILD="$b"
 # P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
@@ -45,7 +47,7 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 07 | N `UEL0105 placed and completed UEB1101` | Completion, not just intake |
 | 08 | O `--opening-acceptance` | Verify valid ghost, matching accepted order and foundation, selection and engineer tray |
 | 09 | N `UEL0105`, `UEL0201` | Supplied factory only |
-| 10 | N production pagination; C unit_scenarios, command_queue | Cancellation is not reorder |
+| 10 | Q reorder; N production pagination; C `[factory-advance]` | Stable IDs, cancel and completion order; replay and save/load |
 | 11 | N T2 factory; E extractor; U | Native selection transfer and income after upgrade |
 | 12 | N Assist; R `assist 46 UEL0001`; C assist, match, reclaim | Direct repair/reclaim initially unproven |
 | 13 | E recovery from `hud-production.commands` at 405 s | Observe HUD shortage, pause the same job, build power, resume, finish original batch |

@@ -29,9 +29,8 @@ void canonicalizeUnits(std::vector<UnitId>& units) {
     units.erase(std::unique(units.begin(), units.end()), units.end());
 }
 
-[[nodiscard]] bool validCancellation(const CommandIssue& issue) noexcept {
-    return (issue.kind == CommandKind::CancelFactoryBuild)
-        == (issue.cancelCommandId != kInvalidCommandId);
+[[nodiscard]] bool validQueueEditTarget(const CommandIssue& issue) noexcept {
+    return isFactoryQueueEdit(issue.kind) == (issue.cancelCommandId != kInvalidCommandId);
 }
 const char* commandKindName(CommandKind kind) noexcept {
     switch (kind) {
@@ -78,6 +77,8 @@ const char* commandKindName(CommandKind kind) noexcept {
         return "script";
     case CommandKind::CancelFactoryBuild:
         return "cancel-factory-build";
+    case CommandKind::AdvanceFactoryBuild:
+        return "advance-factory-build";
     case CommandKind::MissileLaunch:
         return "missile-launch";
     case CommandKind::LoadTransport:

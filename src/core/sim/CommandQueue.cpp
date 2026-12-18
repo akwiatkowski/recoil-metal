@@ -38,6 +38,7 @@ template <typename Order>
     case CommandKind::CycleRetreatThreshold:
     case CommandKind::CycleTargetFocus:
     case CommandKind::CancelFactoryBuild:
+    case CommandKind::AdvanceFactoryBuild:
     case CommandKind::SiloBuildTactical:
     case CommandKind::SiloBuildNuke:
     case CommandKind::ToggleSiloAuto:
@@ -256,6 +257,26 @@ std::size_t CommandQueue::cycleExact(const SharedCommand* command) {
         activeSerial_.reset();
     }
     return 1;
+}
+
+bool CommandQueue::advanceFactoryBuild(CommandId id, const UnitCatalog& catalog,
+                                       CommandId retained) {
+    const auto selected = std::ranges::find_if(queue_, [id](const QueuedCommand& entry) {
+        return entry.payload().id == id;
+    });
+    if (selected == queue_.end() || selected == queue_.begin()) return false;
+    const auto previous = selected - 1;
+    const auto pendingProduct = [&](const QueuedCommand& entry) {
+        if (entry.kind() != CommandKind::Build || &entry == active()
+            || entry.payload().id == retained) return false;
+        const auto* product = catalog.def(entry.buildType());
+        return product != nullptr && product->isMobile();
+    };
+    if (!pendingProduct(*previous) || !pendingProduct(*selected)) return false;
+
+    std::iter_swap(previous, selected);
+    notify(CommandQueueStatus::Reordered, &*previous);
+    return true;
 }
 
 void CommandQueue::append(QueuedCommand command) {

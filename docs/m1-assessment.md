@@ -58,6 +58,11 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
   destruction at tick 260 and empty queue by tick 262. The target starts
   inside vision but beyond gun range. N still tests Attack cancellation.
 
+- W8: `test-queue-ui` advanced the scout ahead of the engineer without
+  interrupting the tank. After cancelling artillery, products finished in
+  command order 2, 4, 3. `UP` moves a pending product one row earlier,
+  including across pages, but cannot displace the active job.
+
 ## Harness failures, separate from gameplay
 
 Both stock HUD make targets stopped at `tools/capture_hud_scenarios.sh:33` because `rg` was absent from the child shell. The reported “Unexpected HUD state” was misleading. For diagnosis only, ran the unchanged script in Bash with `rg() { grep -E "$@"; }; export -f rg` (only `-q` ERE checks), `FA_INSTALL="$RM_FA_ROOT"`, `CAPTURE_BINARY=./build/p0-release/recoil-metal`, `CAPTURE_SCENARIOS=upgrade`, `guard` and `all` separately, each with its own `$out/<scenario>` directory. This does not turn the original targets green.

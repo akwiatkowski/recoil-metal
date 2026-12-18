@@ -61,6 +61,10 @@ struct ProductionPage {
 [[nodiscard]] ProductionPage productionPage(const Rect& rect, std::size_t orders,
                                             std::size_t requested = 0) noexcept;
 [[nodiscard]] Rect productionCancelRect(const Rect& rect, std::size_t row) noexcept;
+/// Empty for the active job and the first pending job. Indexing uses the
+/// whole queue so a page's first row can move onto the preceding page.
+[[nodiscard]] Rect productionAdvanceRect(const Rect& rect, const ProductionView& view,
+                                         const ProductionPage& page, std::size_t row) noexcept;
 [[nodiscard]] Rect productionPageButtonRect(const Rect& rect, bool next) noexcept;
 [[nodiscard]] std::optional<CommandId> productionCancelAt(
     const Rect& rect, const ProductionView& view, float x, float y, std::size_t page = 0) noexcept;

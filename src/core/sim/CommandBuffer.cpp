@@ -17,7 +17,7 @@
 namespace rm::sim {
 
 std::optional<CommandId> CommandBuffer::submit(CommandIssue issue, UnitStore& store) {
-    if (!validCancellation(issue) || issue.source == kInvalidCommandSource
+    if (!validQueueEditTarget(issue) || issue.source == kInvalidCommandSource
         || issue.player != static_cast<PlayerIndex>(issue.source) || issue.count == 0
         || (issue.kind == CommandKind::Script
             && (issue.scriptTask.empty()

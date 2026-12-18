@@ -356,6 +356,10 @@ public:
     /// for a repeated build selected behind the guarded factory's active order.
     [[nodiscard]] std::size_t cycleExact(const SharedCommand* command);
 
+    /// Swap adjacent pending products. A Guard can keep a build running behind the head.
+    [[nodiscard]] bool advanceFactoryBuild(CommandId id, const UnitCatalog& catalog,
+                                           CommandId retained);
+
     /// Adds an engine-generated order without player cancellation rules. Used only for the
     /// starting-point waypoint paired with a player's first patrol destination.
     void append(Command command);

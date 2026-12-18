@@ -1304,21 +1304,40 @@ TEST_CASE("the semantic reader rejects legacy, malformed, and truncated logs") {
     std::filesystem::remove(path);
 }
 
-TEST_CASE("factory cancellation logs preserve the selected command identity", "[factory-cancel]") {
+TEST_CASE("factory edits replay with their own ID and the selected build ID",
+          "[factory-cancel][factory-advance]") {
     CommandLog log;
-    const auto cancelled = rm::commandId(0, 17);
-    REQUIRE(log.record(CommandIssue{
-        .tick = 7, .source = 0, .id = rm::commandId(0, 18), .player = 0,
-        .kind = CommandKind::CancelFactoryBuild, .units = {UnitId{0, 1}},
-        .cancelCommandId = cancelled,
-    }));
-    const auto path = std::filesystem::temp_directory_path() / "rm-cancel-command-log.txt";
+    CommandIssue issue{.tick = 7, .source = 0, .id = rm::commandId(0, 18),
+                       .kind = CommandKind::AdvanceFactoryBuild, .units = {UnitId{0, 1}},
+                       .cancelCommandId = rm::commandId(0, 17)};
+    REQUIRE(log.record(issue));
+    issue.id = rm::commandId(0, 19);
+    issue.kind = CommandKind::CancelFactoryBuild;
+    REQUIRE(log.record(issue));
+    const auto path = std::filesystem::temp_directory_path() / "rm-factory-edit-log.txt";
     REQUIRE(rm::sim::writeCommandLog(log, path.string()));
     const auto restored = rm::sim::readCommandLog(path.string());
-    REQUIRE(restored);
-    REQUIRE(restored->size() == 1);
-    CHECK(restored->all().front().cancelCommandId == cancelled);
     std::filesystem::remove(path);
+    REQUIRE(restored);
+    REQUIRE(restored->size() == 2);
+    CHECK(restored->all()[0] == log.all()[0]);
+    CHECK(restored->all()[1] == log.all()[1]);
+}
+
+TEST_CASE("only factory edits take a queue target and neither accepts a missing ID",
+          "[factory-cancel][factory-advance]") {
+    rm::sim::UnitStore store;
+    rm::sim::CommandBuffer input;
+    CommandLog log;
+    for (auto kind : {CommandKind::AdvanceFactoryBuild, CommandKind::CancelFactoryBuild,
+                      CommandKind::Build}) {
+        CommandIssue issue{.source = 0, .kind = kind, .units = {UnitId{0, 1}}};
+        if (kind == CommandKind::Build) issue.cancelCommandId = rm::commandId(0, 7);
+        CHECK_FALSE(input.submit(issue, store));
+        issue.id = rm::commandId(0, 8);
+        CHECK_FALSE(log.record(issue));
+    }
+    CHECK(store.nextCommandCounter(0) == 0);
 }
 
 TEST_CASE("version two command logs remain readable after factory cancellation") {

@@ -61,6 +61,21 @@ void writeU32(std::vector<std::byte>& bytes, std::size_t offset, std::uint32_t v
 
 } // namespace
 
+TEST_CASE("a pending factory advance keeps its target across save and load",
+          "[save-state][factory-advance]") {
+    SaveState state;
+    state.pendingInput = std::vector<rm::sim::CommandIssue>{{
+        .tick = 5, .source = 0, .id = rm::commandId(0, 9),
+        .kind = rm::sim::CommandKind::AdvanceFactoryBuild,
+        .units = {rm::sim::UnitId{0, 1}}, .cancelCommandId = rm::commandId(0, 8),
+    }};
+    const auto restored = SaveState::decode(SaveState::encode(state));
+    REQUIRE(restored);
+    CHECK(restored->pendingInput == state.pendingInput);
+    state.pendingInput->front().cancelCommandId = rm::kInvalidCommandId;
+    CHECK_FALSE(SaveState::decode(SaveState::encode(state)));
+}
+
 TEST_CASE("a save preserves economy carry and pending army lifecycle", "[save-state][economy-save]") {
     rm::sim::EconomyArmyState state;
     state.armies = rm::sim::freeForAll(3);

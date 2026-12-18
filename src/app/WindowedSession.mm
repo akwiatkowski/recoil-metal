@@ -1310,16 +1310,12 @@ int runWindowed(const Session& session) {
                         if (*step < 0) --productionPage;
                         else ++productionPage;
                     } else {
-                        // SHIFT QUEUES FIVE (§7 P4.1): the same modifier that appends
-                        // to an order queue multiplies a tray click — five separate
-                        // build orders, so each is its own queue entry to cancel.
-                        const int times = mods.shift ? 5 : 1;
-                        for (int i = 0; i < times; ++i) {
-                            (void)submitProductionControl(units, activeBuilder,
-                                playerDriving(units, units.playerArmy),
-                                static_cast<rm::TickIndex>(matchTicks), frame,
-                                hudPoint[0], hudPoint[1], productionPage);
-                        }
+                        // Only the build tray multiplies Shift clicks. Editing a
+                        // queued command must address its stable ID exactly once.
+                        (void)submitProductionControl(units, activeBuilder,
+                            playerDriving(units, units.playerArmy),
+                            static_cast<rm::TickIndex>(matchTicks), frame,
+                            hudPoint[0], hudPoint[1], productionPage);
                     }
                 }
                 armedCommand.reset();
@@ -3323,6 +3319,7 @@ int runWindowed(const Session& session) {
         case Workflow::Recovery: inputStage = 250; break;
         case Workflow::Scout: inputStage = 300; break;
         case Workflow::Attack: inputStage = 400; break;
+        case Workflow::Queue: inputStage = 500; break;
         }
         rm::sim::UnitId inputExtractor{};
         rm::sim::Mag initialMassRate{}, initialEnergyRate{};
@@ -3537,6 +3534,7 @@ int runWindowed(const Session& session) {
 #include "app/EconomyAcceptance.inc"
 #include "app/ScoutAcceptance.inc"
 #include "app/AttackAcceptance.inc"
+#include "app/QueueAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;

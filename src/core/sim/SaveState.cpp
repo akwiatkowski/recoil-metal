@@ -1,4 +1,5 @@
 #include "core/sim/SaveState.hpp"
+#include "core/sim/CommandInternal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2190,7 +2191,7 @@ void writePendingInput(PayloadWriter& w, const std::optional<std::vector<Command
         std::int32_t targetX{}, targetZ{};
         if (!r.u64(issue.tick) || !r.u8(phase) || phase > 1 || !r.u8(source)
             || source > kInvalidCommandSource || !r.u32(issue.id) || !r.u16(player)
-            || !r.u8(kind) || kind > static_cast<std::uint8_t>(CommandKind::Gift)
+            || !r.u8(kind) || kind > static_cast<std::uint8_t>(CommandKind::AdvanceFactoryBuild)
             || !r.u8(queued) || queued > 1 || !r.count(units, 8)) {
             return false;
         }
@@ -2206,7 +2207,7 @@ void writePendingInput(PayloadWriter& w, const std::optional<std::vector<Command
             || !r.text(issue.scriptTask)
             || issue.scriptTask.size() > kMaxScriptTaskNameBytes
             || !r.bytes(issue.scriptData, kMaxScriptTaskDataBytes)
-            || !r.u32(issue.cancelCommandId)) {
+            || !r.u32(issue.cancelCommandId) || !validQueueEditTarget(issue)) {
             return false;
         }
         if (!r.u8(priority)

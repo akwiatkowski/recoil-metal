@@ -235,7 +235,13 @@ enum class CommandKind : std::uint8_t {
     /// fuel, silo ammo and shield state restored. `scriptBit` carries the
     /// recipient army index; a non-allied or own-army recipient is refused.
     Gift = 33,
+    /// Move a pending factory product one place earlier without interrupting active work.
+    AdvanceFactoryBuild = 34,
 };
+
+[[nodiscard]] constexpr bool isFactoryQueueEdit(CommandKind kind) noexcept {
+    return kind == CommandKind::CancelFactoryBuild || kind == CommandKind::AdvanceFactoryBuild;
+}
 
 [[nodiscard]] constexpr bool isGuardCommand(CommandKind kind) noexcept {
     return kind == CommandKind::Assist || kind == CommandKind::Guard;
@@ -324,7 +330,7 @@ struct CommandIssue {
     std::uint32_t count = 1;
     std::string scriptTask;
     std::vector<std::uint8_t> scriptData;
-    /// Used only by CancelFactoryBuild; this action never becomes a queued order.
+    /// Stable build ID for CancelFactoryBuild and AdvanceFactoryBuild, distinct from the edit's ID.
     CommandId cancelCommandId = kInvalidCommandId;
     /// Used only by SetBuildPriority: the tier to set, not a cycle step.
     BuildPriority priority = BuildPriority::Normal;

@@ -2537,6 +2537,18 @@ bool submitProductionControl(UnitScene& scene, rm::sim::UnitId builder,
     if (const auto command = rm::ui::productionCancelAt(rect, *view, x, y, page)) {
         return issueCancelFactoryBuild(scene, builder, player, tick, *command);
     }
+    const auto visible = rm::ui::productionPage(rect, view->queue.size(), page);
+    for (std::size_t row = 0; row < visible.shown; ++row) {
+        const auto up = rm::ui::productionAdvanceRect(rect, *view, visible, row);
+        if (up.width > 0 && up.contains(x, y)) {
+            return submitCommand(scene, rm::sim::CommandIssue{
+                .tick = tick, .phase = rm::sim::CommandPhase::PreTick,
+                .source = static_cast<rm::CommandSource>(player), .player = player,
+                .kind = rm::sim::CommandKind::AdvanceFactoryBuild, .units = {builder},
+                .cancelCommandId = view->queue[visible.first + row].commandId,
+            }).has_value();
+        }
+    }
     const auto kind = rm::ui::productionCommandAt(rect, *view, x, y);
     if (!kind) return false;
     return submitCommand(scene, rm::sim::CommandIssue{
