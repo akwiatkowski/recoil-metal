@@ -1,0 +1,50 @@
+# M1 evidence map
+
+Use with the [workflow contracts](m1-workflows.md). Run from the repo root. Set `RM_FA_ROOT` to an owned FA install. Preserve `$out` for this candidate; never reuse an old output directory.
+
+```bash
+b=build/p0-release
+out=$(mktemp -d build/m1.XXXXXX)
+map="$RM_FA_ROOT/maps/SCMP_009/SCMP_009.scmap"
+mise exec -- make check-fa build BUILD="$b"
+# C: narrow to one suite with -# '[#test_minimap]' etc.
+mise exec -- "$b/rm_tests" -# '[#test_cli],[#test_army],[#test_minimap],[#test_orbit_camera],[#test_fa_ui],[#test_unit_scenarios],[#test_command_queue],[#test_economy],[#test_hud],[#test_fa_match],[#test_fa_intel],[#test_match],[#test_reclaim],[#test_assist]' -r junit -o "$out/cases.xml"
+# N: one focused native run, not the full layout or faction matrix.
+mise exec -- python3 tools/input_acceptance.py --binary "$b/recoil-metal" --map "$map" \
+  --gamedata "$RM_FA_ROOT/gamedata" --output "$out/native" --profiles standard --backings 1 --factories UEB0101
+# P, U, G, V respectively. Save each result separately; HUD scripts require rg.
+for t in test-build-preview test-upgrade-ui test-guard-ui verify; do
+  mise exec -- make "$t" BUILD="$b" GOLDEN_SHOT="$out/verdict.png" >"$out/$t.log" 2>&1
+  echo "$t: $?"
+done
+# R: isolate a later fixture after an earlier capture stops the HUD script.
+# Set fixture, seconds and unit to a triple from the table.
+mise exec -- "$b/recoil-metal" "$map" --gamedata "$RM_FA_ROOT/gamedata" --skirmish --armies 2 \
+  --play "$seconds" --replay-commands "tests/fixtures/hud-$fixture.commands" --focus \
+  --select-type "$unit" --screenshot "$out/$fixture-$seconds.png" 1600 900
+```
+
+C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G = upgrade/guard captures; V = `verify.log` in the build directory plus verdict PNG; R = isolated replay, not an input test. H = human run from the workflow contract. A dash means no automated proof of the required action.
+
+| ID | Check first | Boundary to inspect |
+|---|---|---|
+| 01 | N + V archive count, starts, HUD | Real map startup, not asset-free fallback |
+| 02 | C cli, army; V seat lines | Explicit alternate configuration needs its own launch |
+| 03 | N `UEL0001` Move | Spawned player, not injected factory |
+| 04 | N per-product lines; G; C command_queue | Guard target and cancellation, not combat |
+| 05 | C orbit_camera, minimap | Geometry only; inspect WindowedSession.mm gestures |
+| 06 | N AUTO MEX; C unit_scenarios | Automatic expansion bypasses manual placement |
+| 07 | N `UEL0105 placed and completed UEB1101` | Completion, not just intake |
+| 08 | P; R `factory-t2 405 UEB0201`; V factory completion | Array preview and scripted orders cannot prove native ACU placement |
+| 09 | N `UEL0105`, `UEL0201` | Supplied factory only |
+| 10 | N production pagination; C unit_scenarios, command_queue | Cancellation is not reorder |
+| 11 | N T2 upgrade; U; C unit_scenarios; R `extractor-upgrade 410 UEB1202` | Check replacement and income, not only progress |
+| 12 | N Assist; R `assist 46 UEL0001`; C assist, match, reclaim | Direct repair/reclaim initially unproven |
+| 13 | C economy, hud; R `production 405 UEB0101` then `production 700 UEB0101` | Compare funding, then actively restore supply |
+| 14 | C fa_intel C-007/C-285; N scout | Manual reveal and retreat not covered |
+| 15 | N Attack; C unit_scenarios role test; V combat | N cancels before damage |
+| 16 | H; V attacker wave | Idle defeat is not defense |
+| 17 | H; C hud, fa_ui; R `construction 12 UEL0001` | Capture cannot answer for a player |
+| 18 | H; C fa_match | No automated human victory evidence |
+| 19 | V commander loss, team verdict and PNG; C fa_match | Require both correct team and visible verdict |
+| 20 | H — | Separate test launches cannot demonstrate user exit and clean restart |
