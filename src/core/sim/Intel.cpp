@@ -382,76 +382,38 @@ void circleSquares(const IntelGrid& grid, Fx x, Fx z, Fx radius,
 
 void Intel::configure(std::size_t alliances, Fx widthElmos, Fx depthElmos,
                       VisionStyle style) {
+    *this = Intel{};
+    widthElmos_ = widthElmos;
+    depthElmos_ = depthElmos;
     style_ = style;
-    grids_.clear();
-    hiddenGrids_.clear();
-    placements_.clear();
-    emitters_.clear();
-    hiddenEmitters_.clear();
-    retainedRadarContacts_.clear();
-    retainedRadarContacts_.resize(alliances);
-    seenEver_.clear();
-    seenEver_.resize(alliances);
-    // Powered by default: a reconfigure is a new match, and a unit that has not yet
-    // brown-out has a full recovery banked — see `update`.
-    intelRecovery_.clear();
-    intelRecoveryUnit_.clear();
-    // `C-282`: a fresh match's first detections are real blip births — the first
-    // `update` emits `DetectedBy`/`IntelChanged` for them.
-    recon_.clear();
-    recon_.resize(alliances);
-    reconPrimed_ = true;
+    resizeAlliances(alliances);
+}
 
-    // ONE GRID PER KIND PER ALLIANCE, IN `IntelKind` ORDER, because every index into this is
-    // `alliance * kIntelKindCount + kind` and nothing bounds-checks it. Adding a kind without
-    // adding a grid here reads and writes past the end of an alliance's block into the next
-    // one's — which is exactly what happened when Omni arrived, and it showed up as an
-    // alliance losing its VISION rather than as anything to do with omni.
-    grids_.reserve(alliances * kIntelKindCount);
-    for (std::size_t alliance = 0; alliance < alliances; ++alliance) {
-        grids_.emplace_back(widthElmos, depthElmos, kVisionMipLevel);   // Vision
-        // WATER VISION AT RADAR'S MIP (`C-279`): retail keeps it among the
-        // scale-4 grids (`+0x48`), beside radar/sonar/omni — only fog and
-        // vision run at scale 2 (`C-077`).
-        grids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);    // WaterVision
-        grids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);    // Radar
-        grids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);    // Sonar
-        // OMNI AT RADAR'S MIP. This used to be the vision mip, argued from precision: omni
-        // radii are mostly small and an omni return carries an IDENTITY, so it looked like it
-        // wanted sight's resolution rather than a blip's. Retail disagrees — omni is one of
-        // its scale-4 grids, alongside radar, sonar, water vision and the counter-intel
-        // family, with only fog at scale 2 (`C-077`).
-        //
-        // The argument was not wrong about what omni *is*; it was reasoning about a choice
-        // the original had already made. Because radius-to-cells truncates, the finer grid put
-        // our omni edge up to two world units outside retail's for any radius that is not a
-        // multiple of four ogrids.
-        grids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);    // Omni
-    }
-    assert(grids_.size() == alliances * kIntelKindCount);
+void Intel::resizeAlliances(std::size_t count) {
+    const std::size_t first = alliances();
+    grids_.resize(count * kIntelKindCount);
+    hiddenGrids_.resize(count * kHiddenKindCount);
+    retainedRadarContacts_.resize(count);
+    seenEver_.resize(count);
+    recon_.resize(count);
+    explored_.resize(count);
+    fogOfWar_.resize(count, std::uint8_t{1});
 
-    // The "hidden here" family, one per HiddenKind per alliance and in that order — the
-    // same rule and the same reason as above. Radar's mip for both: a stealth field is a
-    // radar-scaled thing, and its edge is as invisible as radar's own.
-    hiddenGrids_.reserve(alliances * kHiddenKindCount);
-    for (std::size_t alliance = 0; alliance < alliances; ++alliance) {
-        hiddenGrids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);  // RadarField
-        hiddenGrids_.emplace_back(widthElmos, depthElmos, kRadarMipLevel);  // SonarField
+    for (std::size_t alliance = first; alliance < count; ++alliance) {
+        // C-077/C-279: only vision and explored use the fine grid. Water
+        // vision, omni and both stealth fields use radar's resolution.
+        const std::size_t base = alliance * kIntelKindCount;
+        for (std::size_t kind = 0; kind < kIntelKindCount; ++kind) {
+            const int mip = static_cast<IntelKind>(kind) == IntelKind::Vision
+                                ? kVisionMipLevel : kRadarMipLevel;
+            grids_[base + kind] = IntelGrid(widthElmos_, depthElmos_, mip);
+        }
+        for (std::size_t kind = 0; kind < kHiddenKindCount; ++kind) {
+            hiddenGrids_[alliance * kHiddenKindCount + kind] =
+                IntelGrid(widthElmos_, depthElmos_, kRadarMipLevel);
+        }
+        explored_[alliance].resize(static_cast<std::size_t>(grids_[base].squareCount()));
     }
-
-    // The explored map (`C-007`): one byte per VISION-grid square per alliance.
-    // Sized off the vision grid rather than recomputed, so the two can never
-    // disagree about what a square index means.
-    explored_.assign(alliances, {});
-    fogOfWar_.assign(alliances, std::uint8_t{1});
-    for (std::size_t alliance = 0; alliance < alliances; ++alliance) {
-        const IntelGrid& vision = grids_[alliance * kIntelKindCount];
-        explored_[alliance].assign(
-            static_cast<std::size_t>(vision.squaresX())
-                * static_cast<std::size_t>(vision.squaresZ()),
-            std::uint8_t{0});
-    }
-    assert(hiddenGrids_.size() == alliances * kHiddenKindCount);
 }
 
 const IntelGrid& Intel::grid(int alliance, IntelKind kind) const noexcept {
@@ -661,6 +623,21 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
                    std::span<const Economy> economies, EventQueue* events) {
     if (!active()) {
         return;
+    }
+
+    // Splits use the first free slot below the army count. Grow before
+    // stamping, even for an alliance that currently has no emitters.
+    if (alliances() < armies.size()) {
+        std::size_t required = alliances();
+        for (const Army& army : armies) {
+            const auto index = static_cast<std::size_t>(army.alliance);
+            if (index < armies.size()) {
+                required = std::max(required, index + 1);
+            }
+        }
+        if (required > alliances()) {
+            resizeAlliances(required);
+        }
     }
 
     // C-284's brownout, PER UNIT like retail's `IntelWatchThread`: the Lua thread reads

@@ -688,6 +688,60 @@ TEST_CASE("C-281: an ally's radar contact is shared as a blip, not a sighting",
     CHECK_FALSE(intel.hasSeenEver(0, target));
 }
 
+TEST_CASE("C-281: a split grows intel without resetting the surviving viewers",
+          "[fa-intel][alliance-split]") {
+    auto scout = seer(64.0f, 256.0f);
+    scout.radarStealthFieldRadiusElmos = 64.0f;
+    rm::unitdef::UnitDef quiet;
+    UnitCatalog catalog;
+    const auto watcher = catalog.add(&scout);
+    const auto target = catalog.add(&quiet);
+    UnitStore store;
+    const auto ally = place(store, watcher, 0, 100, 100);
+    (void)place(store, watcher, 1, 700, 100);
+    const auto enemy = place(store, target, 2, 850, 100);
+    auto armies = rm::sim::freeForAll(3);
+    armies[1].alliance = 0;
+    armies[2].alliance = 1;
+    const Fx side = Fx::fromInt(1024);
+    const Fx x = Fx::fromInt(700);
+    const Fx z = Fx::fromInt(100);
+    Intel intel;
+    intel.configure(2, side, side, rm::sim::VisionStyle::ForgedAlliance);
+    intel.setFogOfWar(1, false);
+    intel.update(store, catalog, armies, nullptr);
+    REQUIRE(intel.sees(0, IntelKind::Vision, x, z));
+    REQUIRE(intel.retainedRadarContacts(0).size() == 1);
+
+    armies[1].alliance = 2;
+    intel.update(store, catalog, armies, nullptr);
+    REQUIRE(intel.sees(2, IntelKind::Vision, x, z));
+    CHECK(intel.hiddenBy(2, rm::sim::HiddenKind::RadarField, x, z));
+    CHECK_FALSE(intel.sees(0, IntelKind::Vision, x, z));
+    CHECK_FALSE(intel.hiddenBy(0, rm::sim::HiddenKind::RadarField, x, z));
+    CHECK(intel.explored(0, x, z));
+    CHECK(intel.explored(2, x, z));
+    CHECK_FALSE(intel.hasSeenEver(2, ally));
+    CHECK_FALSE(intel.fogOfWar(1));
+    CHECK(intel.fogOfWar(2));
+    REQUIRE(intel.retainedRadarContacts(0).size() == 1);
+    CHECK(intel.retainedRadarContacts(0).front().unit == enemy);
+    CHECK(rm::sim::contactKindForUnit(2, enemy.index, store, catalog, armies, intel)
+          == rm::sim::ContactKind::Radar);
+
+    // Load into the original two-team setup, before another tick can re-stamp.
+    Intel resumed;
+    resumed.configure(2, side, side, rm::sim::VisionStyle::ForgedAlliance);
+    resumed.restore(intel.snapshot());
+    REQUIRE(resumed.sees(2, IntelKind::Vision, x, z));
+    CHECK(resumed.hiddenBy(2, rm::sim::HiddenKind::RadarField, x, z));
+    CHECK(resumed.explored(0, x, z));
+    CHECK_FALSE(resumed.fogOfWar(1));
+    resumed.update(store, catalog, armies, nullptr);
+    REQUIRE(resumed.retainedRadarContacts(2).size() == 1);
+    CHECK(resumed.retainedRadarContacts(2).front().unit == enemy);
+}
+
 // --- C-285: the identification latch -------------------------------------------
 
 TEST_CASE("C-285: visual identification latches through losing sight", "[fa-intel]") {

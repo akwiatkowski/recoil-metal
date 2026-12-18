@@ -7,6 +7,7 @@
 #include "core/sim/TickRate.hpp"
 #include "core/sim/Events.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -501,8 +502,19 @@ public:
         if (state.hasStyle) {
             style_ = state.style;
         }
+        // A split may have grown the saved layout beyond the starting teams.
+        // Size from full map bitmaps, never an arbitrary saved placement ID.
+        const bool hasExplored = active() && !state.explored.empty()
+            && std::ranges::all_of(state.explored, [this](const auto& cells) {
+                return cells.size() == explored_.front().size();
+            });
+        if (hasExplored && state.explored.size() != alliances()) {
+            resizeAlliances(state.explored.size());
+        }
         retainedRadarContacts_ = state.retained;
+        retainedRadarContacts_.resize(alliances());
         seenEver_ = state.seenEver;
+        seenEver_.resize(alliances());
         intelRecovery_ = state.intelRecovery;
         intelRecoveryUnit_ = state.intelRecoveryUnit;
         // Whatever this object stamped before the restore belongs to a
@@ -517,14 +529,14 @@ public:
         // The explored bitmaps and fog flags are accumulated state, not
         // derived: restore them when the save carried them (v52+), else reset
         // to a fresh match's — nothing explored, fog on everywhere.
-        if (state.explored.size() == explored_.size()) {
+        if (hasExplored) {
             explored_ = state.explored;
         } else {
             for (std::vector<std::uint8_t>& cells : explored_) {
                 std::ranges::fill(cells, std::uint8_t{0});
             }
         }
-        if (!state.fogOfWar.empty()) {
+        if (state.fogOfWar.size() == alliances()) {
             fogOfWar_ = state.fogOfWar;
         } else {
             std::ranges::fill(fogOfWar_, std::uint8_t{1});
@@ -534,7 +546,9 @@ public:
         hiddenEmitters_.clear();
         // `C-282`: the restored match's listeners already saw these transitions —
         // the first `update` rebuilds `recon_` without emitting.
-        recon_.clear();
+        for (auto& records : recon_) {
+            records.clear();
+        }
         reconPrimed_ = false;
         if (state.placements.empty()) {
             return;
@@ -549,7 +563,6 @@ public:
             || state.placements.size() != state.hidden.size()) {
             return;
         }
-        const std::size_t alliances = alliances_();
         placements_.resize(state.placements.size());
         emitters_.resize(state.placements.size());
         hiddenEmitters_.resize(state.placements.size());
@@ -565,7 +578,7 @@ public:
                 continue;
             }
             if (placement.alliance < 0
-                || static_cast<std::size_t>(placement.alliance) >= alliances) {
+                || static_cast<std::size_t>(placement.alliance) >= alliances()) {
                 placement.square = IntelGrid::kNoSquare;
                 continue;
             }
@@ -605,11 +618,6 @@ public:
             }
         }
     }
-    /// Alliance count from the grid layout — the only sizing restore can
-    /// trust, since the snapshot carries no alliance field of its own.
-    [[nodiscard]] std::size_t alliances_() const noexcept {
-        return grids_.empty() ? 0 : grids_.size() / kIntelKindCount;
-    }
 
 private:
     /// What one unit last contributed, one entry per sense.
@@ -639,6 +647,10 @@ private:
         bool underwater = false;
     };
 
+    void resizeAlliances(std::size_t count);
+    Fx widthElmos_{};
+    Fx depthElmos_{};
+
     void withdraw(UnitIndex slot);
 
 
@@ -652,14 +664,12 @@ private:
     std::vector<IntelGrid> grids_;
 
     /// `[alliance * kHiddenKindCount + kind]` — the "hidden here" family, kept apart from
-    /// `grids_` because the two are indexed by different parties (owner against viewer) and
-    /// one flat vector would invite exactly the off-by-a-kind bug the assertion in
-    /// `configure` records.
+    /// `grids_` because the two are indexed by different parties (owner against viewer).
     std::vector<IntelGrid> hiddenGrids_;
 
     /// The explored map (`C-007`): `[alliance][vision-grid square]`, a byte
     /// that goes 1 the first time vision or water vision covers the cell and
-    /// never goes back. Sized to the vision grid in `configure`.
+    /// never goes back while that alliance exists.
     std::vector<std::vector<std::uint8_t>> explored_;
 
     /// Per-alliance fog-of-war flags (`C-284`, retail's `reconDB+0xA8`). 1 =

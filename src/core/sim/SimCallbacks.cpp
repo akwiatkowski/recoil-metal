@@ -3,6 +3,8 @@
 #include "core/sim/Capture.hpp"
 #include "core/sim/CommandInternal.hpp"
 
+#include <algorithm>
+
 // The whitelisted handlers, in `SimCallbacks.lua`'s registration order where the
 // bounded slice covers them. Every handler validates before it mutates — the module
 // comment's "validate all arguments against cheats and exploits" is the reason the
@@ -43,21 +45,19 @@ void mergeAlliance(std::vector<Army>& armies, int from, int to) noexcept {
     }
 }
 
-/// `SetAlliance(a, b, 'Enemy')` — `a` leaves `b`'s alliance for a fresh one of its
-/// own. The fresh index is one past the highest in use rather than `a`'s army index:
-/// a re-broken army would otherwise collide with the alliance it already holds.
-///
-/// KNOWN EDGE (bounded slice): intel grids are sized per alliance at setup, so an
-/// alliance created mid-match has no grid — `Intel::sees` answers false for it,
-/// which is a fog-of-war match's "the splinter sees nothing" rather than a crash.
-/// Reconfiguring intel on alliance change is retail's `OnAllianceChange` work and
-/// is deliberately not in this slice.
-void breakOff(std::vector<Army>& armies, int leaving) noexcept {
-    int highest = 0;
-    for (const Army& army : armies) {
-        highest = std::max(highest, army.alliance);
+/// Two armies share a slot before a split, so the first free alliance
+/// index is always below the army count, even after repeated mergers.
+bool breakOff(std::vector<Army>& armies, int leaving, int other) noexcept {
+    Army& departing = armies[static_cast<std::size_t>(leaving)];
+    if (leaving == other || departing.alliance != armies[static_cast<std::size_t>(other)].alliance) {
+        return false;
     }
-    armies[static_cast<std::size_t>(leaving)].alliance = highest + 1;
+    int vacant = 0;
+    while (std::ranges::find(armies, vacant, &Army::alliance) != armies.end()) {
+        ++vacant;
+    }
+    departing.alliance = vacant;
+    return true;
 }
 
 /// `SimUtils.GiveResourcesToPlayer` (`SimUtils.lua:147`): the sender gives a
@@ -176,12 +176,7 @@ bool diplomacyHandler(const SimCallbackContext& context, const SimCallbackArgs& 
     if (args.action == "break") {
         // `IsAlly(action.To, action.From)` then `SetAlliance(…, 'Enemy')`: the
         // army named `to` leaves the alliance it shared with `from`.
-        Army& departing = context.armies[static_cast<std::size_t>(args.to)];
-        if (departing.alliance != context.armies[static_cast<std::size_t>(args.from)].alliance) {
-            return false;
-        }
-        breakOff(context.armies, args.to);
-        return true;
+        return breakOff(context.armies, args.to, args.from);
     }
     if (args.action == "never") {
         context.state.diplomacyIgnored.insert(offered);
@@ -199,8 +194,7 @@ bool breakAlliance(const SimCallbackContext& context, const SimCallbackArgs& arg
     if (!okayToMessWith(context, args.from) || !okayToMessWith(context, args.to)) {
         return false;
     }
-    breakOff(context.armies, args.from);
-    return true;
+    return breakOff(context.armies, args.from, args.to);
 }
 
 /// `SimPing.SpawnPing` (`SimPing.lua:19`): a timed ping mesh, or a persistent

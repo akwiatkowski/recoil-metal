@@ -278,6 +278,24 @@ TEST_CASE("C-346: reject and never close an offer; break splits the alliance",
                              {.from = 0, .to = 1, .action = "break"}));
 }
 
+TEST_CASE("C-346: both split paths reuse unused alliance slots", "[sim][alliance-split]") {
+    Channel channel;
+    for (int round = 0; round < 4; ++round) {
+        REQUIRE(channel.call("DiplomacyHandler", {.from = 0, .to = 1, .action = "offer"}));
+        REQUIRE(channel.call("DiplomacyHandler", {.from = 1, .to = 0, .action = "accept"}));
+        if (round % 2 == 0) {
+            REQUIRE(channel.call("BreakAlliance", {.from = 1, .to = 0}));
+        } else {
+            REQUIRE(channel.call("DiplomacyHandler", {.from = 0, .to = 1, .action = "break"}));
+        }
+        const int separate = channel.armies[1].alliance;
+        CHECK(separate != channel.armies[0].alliance);
+        CHECK(separate != channel.armies[2].alliance);
+        CHECK(separate != channel.armies[3].alliance);
+        CHECK(static_cast<std::size_t>(separate) < channel.armies.size());
+    }
+}
+
 TEST_CASE("C-346: BreakAlliance is refused under locked teams",
           "[sim]") {
     // `SimUtils.lua:9`: `ScenarioInfo.TeamGame` — `Options.TeamLock == 'locked'`

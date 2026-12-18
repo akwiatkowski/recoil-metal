@@ -828,9 +828,8 @@ void configureIntel(UnitScene& scene, const rm::HeightField& field,
         return;
     }
 
-    // One more than the highest alliance index in use, not the army count: `--alliances 2`
-    // on eight armies needs two grids, and sizing by armies would allocate six that nothing
-    // ever writes to — on an 8192-elmo map that is megabytes of zeroes per sense.
+    // Allocate only the starting teams. Intel grows the grids if diplomacy
+    // splits a team, avoiding unused map-sized grids in a locked-team match.
     int highest = 0;
     for (const rm::sim::Army& army : scene.armies) {
         highest = std::max(highest, army.alliance);
