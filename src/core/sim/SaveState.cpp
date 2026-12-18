@@ -1582,7 +1582,7 @@ void writeIntel(PayloadWriter& w, const std::optional<Intel::Snapshot>& state,
             w.i32(contact.x.raw());
             w.i32(contact.z.raw());
             w.u8(contact.maybeDead ? 1 : 0);
-            w.u32(contact.deadTicks);
+            w.u32(0); // Keep the legacy blip-age slot; C-276 has no expiry.
             if (withBlipSense) {
                 // v63: the sense that confirmed the return — sonar resumes as
                 // Sonar, everything older reads as radar.
@@ -1661,8 +1661,9 @@ void writeIntel(PayloadWriter& w, const std::optional<Intel::Snapshot>& state,
         for (RetainedRadarContact& contact : contacts) {
             std::int32_t x{}, z{};
             std::uint8_t dead{};
+            std::uint32_t legacyAge{};
             if (!readId(r, contact.unit) || !r.i32(x) || !r.i32(z) || !r.u8(dead)
-                || dead > 1 || !r.u32(contact.deadTicks)) {
+                || dead > 1 || !r.u32(legacyAge)) {
                 return false;
             }
             contact.x = Fx::fromRaw(x);

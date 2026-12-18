@@ -13,7 +13,7 @@ does not replace its claims, addresses, counterevidence, or confirmation gate.
 
 **Start with [one short task](fa-parity-orchestration.md#one-task-at-a-time).**
 Use this queue instead of the percentages and `/goal` prompts in the historical
-dashboard. P0 passes; start the next retail comparison with `WP-05`.
+dashboard. P0 passes; continue `WP-05` with the gameplay host boundary.
 
 ### P0 baseline — 2026-12-18
 
@@ -82,17 +82,28 @@ two-process comparison; no network code is needed for that experiment.
 
 - [x] **Measure and repair the baseline.** The next tasks are
   in the [small-task handoff](fa-parity-orchestration.md#one-task-at-a-time).
-- [ ] **Prove one existing feature without rewriting it.** Start with `WP-05`.
-  [VFS](../src/core/vfs/Vfs.cpp#L83) already uses first mount wins. Check
-  archive collisions beyond the Lua pair, loose files and mount order against
-  `C-266`–`C-269`. Reuse [content tests](../tests/test_fa_content.cpp#L164).
-  Record the comparison or the exact remaining blocker in the WP row.
-- [ ] **Fix one known mismatch.** `WP-33`, `C-276`: the
-  [implementation](../src/core/sim/Intel.cpp#L963) and
-  [test](../tests/test_fa_intel.cpp#L372) expire an unseen dead contact on a
-  timer. First demonstrate that time alone must not erase a still-referenced
-  blip. Check re-observation, allied confirmation, last reference, slot reuse
-  and save/resume for radar and sonar. Keep all other intel checks in scope.
+- [x] **WP-05 archive comparison (`C-266`/`C-267`).** Across 17 stock SCDs,
+  all four case-insensitive collisions are between `lua.scd` and `mohodata.scd`.
+  [Retail tests](../tests/test_real_vfs.cpp#L83) compare each resolved file with
+  `lua.scd`. [CLI tests](../tests/test_fa_content.cpp#L194) cover an unrelated
+  synthetic archive pair plus loose files. Mod mounts and hook ordering still
+  need separate evidence (`C-268`/`C-269`); this is not full WP confirmation.
+- [x] **WP-05 hook order.** The ScriptHost task test executes base, stock
+  `/schook`, then two ordered mods sharing locals, including a custom hook path.
+  A 10-tick `SCMP_009` run with `--ai-faf --ai-log --mods` loaded
+  `lua/AI/aiutilities.lua` hooks in dependency order (`z` before `a` despite
+  reverse CLI order); the UI-only probe never logged. Publishing the module
+  before executing cyclic imports reduced 33 hook pairs to one. `makeMatchRunner` supplies
+  mods to the FAF sandbox only, not a general gameplay script host.
+- [x] **WP-33 contact timeout (`C-276`).** Radar and resumed sonar retain
+  unconfirmed losses beyond ten seconds. Re-observation, ally confirmation and
+  slot reuse still clear stale contacts. A three-alliance snapshot preserves
+  the remaining viewer's copy; final confirmation leaves no copy even after
+  scouts leave. Water vision clears resumed sonar memory. This proves visible
+  outcomes, not retail's internal per-army reference representation.
+- [x] **Vacated viewer privacy.** An alliance number vacated for an intel
+  update no longer passes old contacts to a new viewer after snapshot restore.
+  Same-tick swaps and out-of-range alliances remain separate cases.
 
 ### Remaining work by outcome
 

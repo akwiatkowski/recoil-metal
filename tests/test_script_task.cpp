@@ -554,13 +554,26 @@ TEST_CASE("C-311: ScriptHost concatenates the base task with its hook copies") {
     }
     {
         std::ofstream hook(scratch / "schook/lua/sim/tasks/C311Probe.lua");
-        hook << "TypeClass.TaskTick = function(self, result) return -1 end\n";
+        hook << "seen.order = 'stock'\n";
+    }
+    const auto mods = rm::vfs::orderActiveMods({
+        {.uid = "a", .name = "Last", .location = scratch / "Last", .after = {"z"}},
+        {.uid = "z", .name = "First", .location = scratch / "First", .hookdir = "/custom"},
+    });
+    for (const auto& mod : mods) {
+        const auto dir = mod.location / (mod.uid == "z" ? "custom" : "hook") / "lua/sim/tasks";
+        std::filesystem::create_directories(dir);
+        std::ofstream hook(dir / "C311Probe.lua");
+        hook << "seen.order = seen.order .. ':" << mod.uid << "'\n"
+                "TypeClass.TaskTick = function() return seen.order == 'stock:z:a' and -1 or 1 end\n";
     }
 
     rm::vfs::Vfs content;
     content.mountDirectory(scratch);
     content.addHookDirectory("/schook");
+    for (const auto& mod : mods) REQUIRE(content.mountMod(mod));
     rm::app::ScriptHost host{content};
+    host.setActiveMods(mods);
     host.registerTask("C311Probe", rm::app::ScriptTaskRegistration{
         .modulePath = "/lua/sim/tasks/C311Probe.lua",
     });

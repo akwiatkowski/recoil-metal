@@ -366,10 +366,7 @@ TEST_CASE("C-279: a dead sonar contact lingers as a sonar blip", "[fa-intel]") {
     CHECK(blip->maybeDead);
 }
 
-// C-276's sibling: a dead contact's blip is knowledge with a shelf life, not
-// a monument. Ten seconds of linger (plus the death tick), then the alliance
-// forgets it — otherwise every battle leaves phantom dots behind forever.
-TEST_CASE("C-276: a dead contact's blip expires after the linger", "[fa-intel]") {
+TEST_CASE("C-276: elapsed time cannot confirm a radar contact's death", "[fa-intel]") {
     rm::unitdef::UnitDef watching = seer(0.0f, 400.0f, 0.0f);
     rm::unitdef::UnitDef hull;
 
@@ -402,16 +399,16 @@ TEST_CASE("C-276: a dead contact's blip expires after the linger", "[fa-intel]")
     for (int i = 0; i < updates; ++i) {
         intel.update(store, catalog, armies, nullptr);
     }
-    const auto cleared = seenBy(0, store, catalog, armies, intel);
-    CHECK(std::ranges::find_if(cleared, [victim](const rm::sim::Contact& contact) {
-              return contact.unit == victim;
-          }) == cleared.end());
+    const auto retained = seenBy(0, store, catalog, armies, intel);
+    CHECK(std::ranges::any_of(retained, [victim](const auto& contact) {
+        return contact.unit == victim && contact.maybeDead;
+    }));
 }
 
 // C-276's confirmed-dead edge: a dead blip's last-known position re-observed
 // by the alliance (vision covers it, nothing there) reaps the blip at once —
-// structural reaping, not the pinned ten-second linger.
-TEST_CASE("C-276: a re-observed dead blip reaps before the linger", "[fa-intel]") {
+// observation, not elapsed time, confirms the loss.
+TEST_CASE("C-276: a re-observed dead blip reaps immediately", "[fa-intel]") {
     rm::unitdef::UnitDef watching = seer(0.0f, 400.0f, 0.0f);
     rm::unitdef::UnitDef scouting = seer(200.0f, 0.0f, 0.0f);
     rm::unitdef::UnitDef hull;
@@ -455,7 +452,7 @@ TEST_CASE("C-276: a re-observed dead blip reaps before the linger", "[fa-intel]"
 }
 // C-276's ally-confirmation edge: the blip's owner joins the viewing
 // alliance (`IsAlly` `0x005C4100`) — shared intel confirms the death, so
-// the dead blip reaps at once instead of lingering out the ten seconds.
+// the dead blip reaps at once.
 TEST_CASE("C-276: an allied owner's word reaps a dead blip at once", "[fa-intel]") {
     rm::unitdef::UnitDef watching = seer(0.0f, 400.0f, 0.0f);
     rm::unitdef::UnitDef hull;
@@ -515,6 +512,7 @@ TEST_CASE("C-276: one alliance's reaping leaves the other's blip lingering", "[f
     (void)place(store, watcher, 0, 200.0f, 200.0f);
     (void)place(store, watcher, 1, 200.0f, 200.0f);
     const rm::sim::UnitId eyes = place(store, scout, 0, 200.0f, 700.0f);
+    const auto otherEyes = place(store, scout, 1, 200.0f, 700.0f);
     const rm::sim::UnitId victim = place(store, target, 2, 300.0f, 200.0f);
 
     std::vector<Army> armies(3);
@@ -556,6 +554,37 @@ TEST_CASE("C-276: one alliance's reaping leaves the other's blip lingering", "[f
                               [victim](const rm::sim::Contact& contact) {
                                   return contact.unit == victim && contact.maybeDead;
                               }));
+
+    // C-276: the last viewer still owns the return across a snapshot.
+    // Once it confirms the loss, removing both scouts cannot revive it.
+    rm::sim::Intel resumed;
+    resumed.configure(3, Fx::fromInt(1024), Fx::fromInt(1024),
+                      rm::sim::VisionStyle::ForgedAlliance);
+    resumed.restore(intel.snapshot());
+    const auto isVictim = [victim](const auto& contact) { return contact.unit == victim; };
+    REQUIRE(std::ranges::none_of(resumed.retainedRadarContacts(0), isVictim));
+    REQUIRE(std::ranges::any_of(resumed.retainedRadarContacts(1), isVictim));
+    SECTION("a newly split alliance cannot inherit a vacated viewer's blip") {
+        armies[1].alliance = 0;
+        resumed.update(store, catalog, armies, nullptr);
+        const auto merged = resumed.snapshot();
+        resumed.restore(merged);
+        store.transforms()[eyes.index].z = Fx::fromInt(700);
+        armies[0].alliance = 1;
+        resumed.update(store, catalog, armies, nullptr);
+        CHECK(std::ranges::none_of(resumed.retainedRadarContacts(1), isVictim));
+    }
+    SECTION("the last viewer confirms the loss") {
+        store.transforms()[otherEyes.index] = store.transforms()[eyes.index];
+        resumed.update(store, catalog, armies, nullptr);
+        CHECK(std::ranges::none_of(resumed.retainedRadarContacts(1), isVictim));
+        store.kill(eyes);
+        store.kill(otherEyes);
+        resumed.update(store, catalog, armies, nullptr);
+        for (const auto& contacts : resumed.snapshot().retained) {
+            CHECK(std::ranges::none_of(contacts, isVictim));
+        }
+    }
 }
 
 

@@ -110,18 +110,17 @@ TEST_CASE("mounting the whole gamedata directory gives one namespace", "[corpus]
     CHECK(vfs.contains("/lua/sim/Unit.lua"));                      // lua.scd
     CHECK(vfs.contains("/effects/Emitters/beam_default_emit.bp"));  // effects.scd
 
-    // The one retail override pair in the install: lua.scd and mohodata.scd both
-    // carry lua/sim/Unit.lua, and the game reads lua.scd's 142,533-byte game file,
-    // not the 3,757-byte Moho stub — because lua.scd sorts earlier (6th vs 9th)
-    // and the first mount wins (`C-267`). Pure ascending mounting would have
-    // resolved the stub under our old last-wins rule; now it resolves the game file.
+    // C-267: these are all four case-folded file collisions in the 17 stock
+    // archives. Each has different bytes in lua.scd and mohodata.scd.
     rm::vfs::Vfs luaOnly;
     REQUIRE(luaOnly.mountArchive(gamedata() / "lua.scd"));
-    const auto layered = vfs.read("/lua/sim/Unit.lua");
-    const auto authoritative = luaOnly.read("/lua/sim/Unit.lua");
-    REQUIRE(layered.has_value());
-    REQUIRE(authoritative.has_value());
-    CHECK(*layered == *authoritative);
+    for (const char* path : {"/lua/sim/Unit.lua", "/lua/sim/Projectile.lua",
+                             "/lua/sim/Prop.lua", "/lua/SimUtils.lua"}) {
+        CAPTURE(path);
+        const auto authoritative = luaOnly.read(path);
+        REQUIRE(authoritative.has_value());
+        CHECK(vfs.read(path) == authoritative);
+    }
 
     // The prop blueprints the map reader already resolves, now without extracting
     // 135 MiB of layer textures to get at them. 334 under `/env`, which is where

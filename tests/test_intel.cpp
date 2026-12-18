@@ -742,7 +742,7 @@ TEST_CASE("a radar blip remains after its source dies") {
     CHECK(blip->z == retainedZ);
 }
 
-TEST_CASE("a dead blip lingers briefly, then is reaped", "[intel]") {
+TEST_CASE("a dead blip persists until the grave is visible", "[intel]") {
     rm::unitdef::UnitDef watcherDef = seer(0.0f, 400.0f);
     rm::unitdef::UnitDef quietDef = seer(0.0f);
     UnitCatalog catalog;
@@ -760,9 +760,8 @@ TEST_CASE("a dead blip lingers briefly, then is reaped", "[intel]") {
 
     intel.update(store, catalog, armies, nullptr);
     store.kill(enemy);
-    // A battlefield that tidied itself the same tick would lose information a
-    // player wants briefly; one that never tidies fills with phantom dots.
-    for (int i = 0; i < 50; ++i) {
+    // C-276: radar alone cannot confirm an empty grave, even past the old timeout.
+    for (int i = 0; i < 200; ++i) {
         intel.update(store, catalog, armies, nullptr);
     }
     std::vector<rm::sim::Contact> contacts;
@@ -771,9 +770,9 @@ TEST_CASE("a dead blip lingers briefly, then is reaped", "[intel]") {
         return contact.unit == enemy;
     });
     CHECK(lingering);
-    for (int i = 0; i < 200; ++i) {
-        intel.update(store, catalog, armies, nullptr);
-    }
+    rm::unitdef::UnitDef scout = seer(400.0f);
+    (void)place(store, catalog.add(&scout), 0, 600.0f, 500.0f);
+    intel.update(store, catalog, armies, nullptr);
     contacts.clear();
     rm::sim::contactsFor(0, store, catalog, armies, intel, 0, contacts);
     CHECK(std::ranges::none_of(contacts, [&](const auto& contact) {

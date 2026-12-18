@@ -976,8 +976,11 @@ int importModule(lua_State* lua) {
         lua_pop(lua, 1);  // a chunk with no upvalue at all; keep the plain environment copy
     }
 
+    // Publish before execution: A -> B -> A must see the same environment,
+    // not execute A and its mod hooks again. Stack: cache, env, chunk.
+    lua_pushvalue(lua, -2);
+    lua_setfield(lua, -4, key.c_str());
     if (lua_pcall(lua, 0, 0, 0) != 0) {
-        --sandbox->importDepth;
         const char* message = lua_tostring(lua, -1);
         if (sandbox->verbose) {
             std::printf("FAILED: %s\n", message != nullptr ? message : "?");
@@ -985,7 +988,7 @@ int importModule(lua_State* lua) {
         }
         sandbox->modules.push_back(
             ModuleLoad{raw, LoadOutcome::Failed, message != nullptr ? message : "?"});
-        lua_pop(lua, 1);  // the error message; the env below still caches
+        lua_pop(lua, 1);  // error message
         // The partially-initialised environment is still cached and returned: Moho's import
         // does the same, and half a module is far more informative to a dependant than an
         // empty table — most failures are one symbol deep in a file that defined ten.
@@ -999,9 +1002,6 @@ int importModule(lua_State* lua) {
     }
     --sandbox->importDepth;
 
-    // The environment IS the module. Cached even on failure — see above.
-    lua_pushvalue(lua, -1);
-    lua_setfield(lua, -3, key.c_str());
     lua_remove(lua, -2);
     return 1;
 }

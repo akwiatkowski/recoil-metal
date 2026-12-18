@@ -641,6 +641,23 @@ TEST_CASE("C-279/v63: a sonar blip's sense survives a save", "[fa-persist]") {
     REQUIRE(saved);
     REQUIRE(saved->intel.has_value());
     CHECK(saved->intel->retained.front().front().sonar);
+    rm::sim::Intel resumed;
+    resumed.configure(2, rm::sim::fxFromFloat(live.field.widthElmos()),
+                      rm::sim::fxFromFloat(live.field.depthElmos()),
+                      rm::sim::VisionStyle::ForgedAlliance);
+    resumed.restore(*saved->intel);
+    // Outlast the former ten-second timeout after loading.
+    for (int i = 0; i < 120; ++i)
+        resumed.update(live.scene.store, live.scene.catalog, runner.match.armies, nullptr);
+    REQUIRE_FALSE(resumed.retainedRadarContacts(0).empty());
+    CHECK(resumed.retainedRadarContacts(0).front().sonar);
+    // C-279: water vision, not elapsed time, clears the final saved return.
+    rm::unitdef::UnitDef observer = tankDef();
+    observer.waterVisionRadiusElmos = 200.0f;
+    const auto scout = live.spawn(observer, 500, 300, 0);
+    live.scene.store.motion()[scout.index].submerged = true;
+    resumed.update(live.scene.store, live.scene.catalog, runner.match.armies, nullptr);
+    CHECK(resumed.retainedRadarContacts(0).empty());
 }
 
 TEST_CASE("C-552/v60: the playable rect rides the economy save", "[fa-persist]") {

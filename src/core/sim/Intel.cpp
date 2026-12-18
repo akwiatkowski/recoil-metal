@@ -856,6 +856,18 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
         known.resize(slots);
         std::vector<ReconRecord>& recon = recon_[static_cast<std::size_t>(alliance)];
         recon.resize(slots);
+        // A merger can vacate an alliance number that a later split reuses.
+        // No viewer remains to own its identification history or blips (C-276).
+        if (std::ranges::none_of(armies, [alliance](const Army& army) {
+                return army.alliance == alliance;
+            })) {
+            const auto index = static_cast<std::size_t>(alliance);
+            retainedRadarContacts_[index].clear();
+            std::ranges::fill(known, UnitId{});
+            std::ranges::fill(recon, ReconRecord{});
+            std::ranges::fill(explored_[index], std::uint8_t{0});
+            continue;
+        }
         for (UnitIndex slot = 0; slot < slots; ++slot) {
             ReconRecord& record = recon[slot];
             if (!store.slotAlive(slot)) {
@@ -910,8 +922,8 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
     reconPrimed_ = true;
 
     // A blip return is knowledge owned by its VIEWER, not by the observed unit. Refresh the
-    // last known position while radar or sonar sees a live source; leave it behind briefly if
-    // that source dies, then reap it. A later generation in the same slot is concrete contrary
+    // last known position while radar or sonar sees a live source. Keep an unconfirmed
+    // return without a timer (C-276). A later generation in the same slot is concrete contrary
     // evidence: retaining both would project one stale blip alongside the replacement forever.
     for (std::size_t alliance = 0; alliance < retainedRadarContacts_.size(); ++alliance) {
         std::vector<RetainedRadarContact>& contacts = retainedRadarContacts_[alliance];
@@ -925,7 +937,6 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
                                   && store.idAt(contact.unit.index).generation
                                          == contact.unit.generation;
             contact.maybeDead = !sourceAlive;
-            contact.deadTicks = contact.maybeDead ? contact.deadTicks + 1 : 0;
         }
         // `C-276`'s ally confirmation (`IsAlly` `0x005C4100`): the blip's
         // owner army now shares this alliance's vision, so its intel confirms
@@ -949,7 +960,7 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
         // `C-276`'s confirmed-dead reaping (`0x005C83C0`/`ReconCanDetect`):
         // this alliance's vision covers the blip's last-known position and
         // sees nothing there — the grave is confirmed empty, so the blip
-        // reaps at once instead of lingering out the ten seconds. A sonar
+        // reaps at once. A sonar
         // grave reaps under water vision (`C-279`'s `+0x48` substitution):
         // the sense that would have identified a live submerged target is
         // the sense whose empty coverage confirms it is gone.
@@ -959,9 +970,6 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
             return contact.maybeDead
                    && sees(static_cast<int>(alliance), graveSense, contact.x,
                            contact.z);
-        });
-        std::erase_if(contacts, [&rate](const RetainedRadarContact& contact) {
-            return contact.deadTicks > rate.ticks(Seconds{kRetainedBlipLingerSeconds});
         });
     }
     for (int alliance = 0; alliance < static_cast<int>(alliances()); ++alliance) {
@@ -991,7 +999,6 @@ void Intel::update(const UnitStore& store, const UnitCatalog& catalog,
                 found->x = at.x;
                 found->z = at.z;
                 found->maybeDead = false;
-                found->deadTicks = 0;
                 found->sonar = *kind == ContactKind::Sonar;
             }
         }

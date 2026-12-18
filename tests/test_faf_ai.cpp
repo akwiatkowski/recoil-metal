@@ -769,7 +769,9 @@ TEST_CASE("__active_mods is built from the match's mod list, ordered by uid cons
     std::filesystem::create_directories(root / "lua");
     {
         std::ofstream out{root / "lua/base.lua"};
-        out << "base_loaded = true\n";
+        out << "base_loaded = true\npeer = import('/lua/peer.lua')\n";
+        std::ofstream peer{root / "lua/peer.lua"};
+        peer << "base = import('/Lua/Base.lua')\n";
     }
     std::filesystem::create_directories(root / "schook/lua");
     {
@@ -790,7 +792,7 @@ TEST_CASE("__active_mods is built from the match's mod list, ordered by uid cons
     std::filesystem::create_directories(modDir / "hook/lua", ec);
     {
         std::ofstream out{modDir / "hook/lua/base.lua"};
-        out << "mod_hook_loaded = true\n";
+        out << "mod_hook_loaded = true\n_G.hook_runs = (_G.hook_runs or 0) + 1\n";
     }
 
     ai.setActiveMods({
@@ -817,6 +819,7 @@ TEST_CASE("__active_mods is built from the match's mod list, ordered by uid cons
     REQUIRE(ai.eval(R"(
         local m = import('/lua/base.lua')
         assert(m.base_loaded and m.schook_loaded and m.mod_hook_loaded)
+        assert(m.peer.base == m and hook_runs == 1)
     )"));
 
     CHECK(ai.content().contains("/mods/rm_faf_mods_test_mod/hook/lua/base.lua"));

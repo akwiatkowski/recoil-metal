@@ -862,7 +862,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
                     feed(h, contact.x);
                     feed(h, contact.z);
                     feed(h, contact.maybeDead);
-                    feed(h, static_cast<std::size_t>(contact.deadTicks));
+                    feed(h, std::size_t{0}); // v7 reserved blip-age word (C-276).
                     feed(h, contact.sonar);
                 }
             }

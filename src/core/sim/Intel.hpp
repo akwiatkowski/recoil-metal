@@ -253,31 +253,19 @@ void intelSquares(const IntelGrid& grid, const Terrain* terrain, VisionStyle sty
 inline constexpr int kVisionMipLevel = 1;
 inline constexpr int kRadarMipLevel = 2;
 
-/// A blip source's last confirmed position for one viewing alliance.
-///
-/// This belongs to Intel rather than the source unit: once the source dies, the viewer still
-/// has a blip but cannot know whether that blip is a wreck or a live unit. Dead entries
-/// linger briefly, then are reaped — a battlefield that tidied itself the same tick would
-/// lose information, and one that never tidies fills with phantom dots.
-///
-/// Ten seconds of linger: long enough to notice what died, short enough that a battle's
-/// aftermath clears while the next wave still matters. Authored in seconds (§5.1); the
-/// tick count is derived from the rate `update` runs at, counted in updates.
-inline constexpr float kRetainedBlipLingerSeconds = 10.0f;
-
 /// How long a unit's consumed ratio must hold before its intel comes back after an
 /// energy brownout — retail's `Intel.ReactivateTime` default (`Unit.lua`'s
 /// `IntelWatchThread`, `C-284`). The blueprint field is per unit and unread: no
 /// shipped unit overrides the default anyway.
 inline constexpr float kIntelReactivateSeconds = 10.0f;
 
+/// C-276: a viewer's last known position persists until confirmation or
+/// reference loss. Elapsed time alone reveals nothing about a hidden death.
 struct RetainedRadarContact {
     UnitId unit;
     Fx x{};
     Fx z{};
     bool maybeDead = false;
-    /// Updates since the source died (or 0 while it lives). Past the linger, reaped.
-    std::uint32_t deadTicks = 0;
     /// The sense that last confirmed this return (`C-279` sonar memory):
     /// a retained sonar return projects as Sonar, never as radar.
     bool sonar = false;

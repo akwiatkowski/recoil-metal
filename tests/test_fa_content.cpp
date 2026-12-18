@@ -198,6 +198,9 @@ TEST_CASE("C-266/C-267: loose install files lose to archives whatever the flag o
     // shadows an archive, even when `--data-dir` precedes `--gamedata`.
     const Scratch guard;
 
+    // No second archive pair collides in stock FA. Exercise the general
+    // rule with two unrelated names and case variants of the same path.
+    writeArchive(scratch() / "gamedata/zeta.scd", {{"Lua/Shared.txt", "later archive"}});
     writeArchive(scratch() / "gamedata/foo.scd", {{"lua/shared.txt", "archive"}});
     const std::filesystem::path loose = scratch() / "loose";
     std::filesystem::create_directories(loose / "lua");

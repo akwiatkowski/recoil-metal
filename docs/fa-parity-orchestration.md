@@ -23,18 +23,12 @@ Direct Catch runs read the environment. The extracted unit corpus is separate
 (`~/projects/llm/input/faf/units`); a skip is not a pass. Use `make -k baseline`
 under `mise exec --` with the same `BUILD` for integration, not after every edit.
 
-1. **WP-05: verify archive precedence.** Read `C-266`–`C-269`,
-   `src/core/vfs/Vfs.cpp` and `tests/test_fa_content.cpp`. Compare the first
-   match across archives other than the Lua pair and against loose files.
-   Keep the synthetic override in `tests/test_weapon_visuals.cpp` first in
-   its own mount list. Record the evidence or precise gap; do not change
-   behavior without a failing case. Filter: `[fa-content],[weapon-visuals]`.
-2. **WP-33: contact memory.** Read `C-276`, `src/core/sim/Intel.cpp` and
-   `tests/test_fa_intel.cpp`. Demonstrate that time alone must not clear a
-   still-referenced, unseen contact. Preserve confirmed death, allied reports,
-   last-reference cleanup and slot reuse. Check radar, sonar and resume.
-   Filter: `[fa-intel],[fa-persist]`. Do not change the hash or save format
-   without identifying the affected state.
+1. **WP-05: gameplay host boundary.** Check which script tasks actually run
+   outside the FAF sandbox. Trace `makeMatchRunner` and `ScriptHost` before
+   extending mod activation. Filter: `[#test_script_task],[mods]` with `-#`.
+2. **WP-33: alliance splits.** Trace `SimCallbacks.cpp` fresh alliance IDs
+   against the grids allocated at setup. Test a split exceeding the initial
+   grid count and a merge/split within one tick. Filter: `[fa-intel],[fa-persist]`.
 
 For a fix, start with a failing focused case. Rebuild and run its filter.
 Simulation changes also need `mise exec -- make test-replay BUILD="$b"`.
