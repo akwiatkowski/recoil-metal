@@ -10,6 +10,8 @@
 #include "sanity/UnitSanity.hpp"
 
 #include "core/map/HeightField.hpp"
+#include "core/model/BuilderAim.hpp"
+#include "core/model/Scm.hpp"
 #include "core/sim/Combat.hpp"
 #include "core/unit/BuildTree.hpp"
 #include "core/unit/UnitBlueprint.hpp"
@@ -20,11 +22,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
+#include <map>
 #include <numbers>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -49,6 +55,305 @@ using rm::unitdef::Weapon;
         return std::filesystem::path{home} / "projects/llm/input/faf/units";
     }
     return {};
+}
+
+struct BoneCounts {
+    std::size_t turreted = 0, fixed = 0, unmounted = 0, dual = 0, sharedYaw = 0;
+    std::size_t racks = 0, muzzles = 0, telescopes = 0;
+    std::size_t numeric = 0, caseFolded = 0, missing = 0, unresolved = 0, hierarchy = 0;
+    std::size_t incompleteRigs = 0;
+};
+
+struct WeaponBones {
+    const Model& model;
+    const UnitDef& def;
+    std::size_t weapon;
+    BoneCounts& counts;
+    std::ostream& out;
+    std::size_t rack = 0, muzzle = 0;
+
+    std::ostream& location() const {
+        out << def.name << " Weapon[" << weapon + 1 << "] " << def.weapons[weapon].label;
+        if (!def.weapons[weapon].turreted) out << " (fixed)";
+        if (rack) out << " RackBones[" << rack << ']';
+        if (muzzle) out << " MuzzleBones[" << muzzle << ']';
+        return out << ": ";
+    }
+
+    const ModelBone* resolve(std::string_view role, std::string_view name) const {
+        if (name.empty()) {
+            ++counts.missing;
+            location() << "missing " << role << '\n';
+            return nullptr;
+        }
+        // Same preference as resolveTurretAim: exact spelling wins over a case alias.
+        const auto exact = std::ranges::find(model.bones, name, &ModelBone::name);
+        if (exact != model.bones.end()) return &*exact;
+        for (const ModelBone& bone : model.bones) {
+            if (std::ranges::equal(bone.name, name, [](unsigned char a, unsigned char b) {
+                    return std::tolower(a) == std::tolower(b);
+                })) {
+                ++counts.caseFolded;
+                return &bone;
+            }
+        }
+        ++counts.unresolved;
+        location() << "unresolved " << role << " '" << name << "'\n";
+        return nullptr;
+    }
+
+    const ModelBone* resolve(std::string_view role, const lua::Value* ref) const {
+        if (ref && ref->asNumber()) {
+            const double index = ref->number;
+            if (index >= 0 && index < static_cast<double>(model.bones.size())
+                && index == std::floor(index)) {
+                ++counts.numeric;
+                return &model.bones[static_cast<std::size_t>(index)];
+            }
+            ++counts.unresolved;
+            location() << "unresolved " << role << " index " << index << '\n';
+            return nullptr;
+        }
+        return resolve(role, ref ? ref->asString().value_or("") : "");
+    }
+
+    void checkParent(std::string_view role, const ModelBone* child, const ModelBone* parent,
+                     const ModelBone* otherArm = nullptr) const {
+        if (!child || !parent) return;
+        // SCM validates parent-before-child. A single bone can carry both axes.
+        for (auto* at = child;; at = &model.bones[static_cast<std::size_t>(at->parent)]) {
+            if (at == parent || at == otherArm) return;
+            if (at->parent < 0) break;
+        }
+        ++counts.hierarchy;
+        location() << "hierarchy: " << role << " '" << child->name << "' not under '"
+                   << parent->name << "'";
+        if (otherArm) out << " or '" << otherArm->name << "'";
+        out << '\n';
+    }
+
+    void checkRig(const ModelBone* yaw, const ModelBone* pitch, const ModelBone* aim,
+                  const ModelBone* pitch2) const {
+        // A partial rig can still exist. Compare the renderer's flags against
+        // the actual bones, not just its yes/no answer about the whole turret.
+        const Weapon& gun = def.weapons[weapon];
+        TurretAimSpec spec{
+            .yawBone = {.name = gun.turretYawBone},
+            .pitchBone = {.name = gun.turretPitchBone},
+            .muzzleBone = {.name = gun.muzzleBone},
+        };
+        if (gun.turretDualManipulators) {
+            spec.pitch2Bone.name = gun.turretDualPitchBone;
+            spec.muzzle2Bone.name = gun.turretDualMuzzleBone;
+        }
+        CAPTURE(def.name, weapon, gun.label);
+        const auto rig = resolveTurretAim(model, spec);
+        if (!spec.exists() || (!yaw && !pitch)) {
+            CHECK_FALSE(rig.exists());
+            return;
+        }
+        REQUIRE(rig.boneFlags.size() == model.bones.size());
+        CHECK(rig.hasMuzzle == (pitch && aim));
+        CHECK(rig.hasPitch2 == (pitch2 != nullptr));
+        if (yaw) {
+            const auto index = static_cast<std::size_t>(yaw - model.bones.data());
+            CHECK((rig.boneFlags[index] & kTurretYawBone) != 0);
+        }
+        if (pitch) {
+            const auto index = static_cast<std::size_t>(pitch - model.bones.data());
+            CHECK((rig.boneFlags[index] & kTurretPitchBone) != 0);
+        }
+    }
+
+    void inspect(const lua::Value& entry, std::map<const ModelBone*, std::size_t>& yawOwners) {
+        const Weapon& gun = def.weapons[weapon];
+        const auto* racks = entry.find("RackBones");
+        if (gun.turreted) {
+            ++counts.turreted;
+        } else if (racks || !gun.muzzleBone.empty()) {
+            ++counts.fixed;
+        } else {
+            ++counts.unmounted;
+            if (gun.firesIgnoringEnhancement() || gun.manuallyFiredIgnoringEnhancement()
+                || gun.siloLaunchedIgnoringEnhancement()) {
+                ++counts.missing;
+                location() << "missing firing point\n";
+            }
+        }
+
+        const auto* yaw = gun.turreted || entry.find("TurretBoneYaw")
+                              ? resolve("TurretBoneYaw", gun.turretYawBone) : nullptr;
+        const auto* pitch = gun.turreted || entry.find("TurretBonePitch")
+                                ? resolve("TurretBonePitch", gun.turretPitchBone) : nullptr;
+        const auto* aim = gun.turreted || entry.find("TurretBoneMuzzle")
+                              ? resolve("TurretBoneMuzzle", gun.muzzleBone) : nullptr;
+        const ModelBone* pitch2 = nullptr;
+        const ModelBone* aim2 = nullptr;
+        if (gun.turretDualManipulators) {
+            ++counts.dual;
+            pitch2 = resolve("TurretBoneDualPitch", gun.turretDualPitchBone);
+            aim2 = resolve("TurretBoneDualMuzzle", gun.turretDualMuzzleBone);
+            checkParent("dual pitch", pitch2, yaw);
+            checkParent("dual muzzle", aim2, pitch2);
+        }
+        if (gun.turreted) {
+            checkParent("pitch", pitch, yaw);
+            checkParent("aim muzzle", aim, pitch);
+            if (yaw) {
+                const auto [owner, inserted] = yawOwners.emplace(yaw, weapon);
+                if (!inserted) {
+                    ++counts.sharedYaw;
+                    location() << "shared yaw '" << yaw->name << "' with Weapon["
+                               << owner->second + 1 << "]\n";
+                }
+            }
+
+            if (!yaw || !pitch || !aim || (gun.turretDualManipulators && (!pitch2 || !aim2))) {
+                ++counts.incompleteRigs;
+            }
+            checkRig(yaw, pitch, aim, pitch2);
+        }
+        if (!racks) return;
+        if (racks->items.empty()) {
+            ++counts.missing;
+            location() << "empty RackBones\n";
+        }
+        for (const auto& row : racks->items) {
+            ++rack;
+            ++counts.racks;
+            muzzle = 0;
+            const auto* base = resolve("RackBone", row.find("RackBone"));
+            const ModelBone* tip = nullptr;
+            if (const auto* telescope = row.find("TelescopeBone")) {
+                ++counts.telescopes;
+                tip = resolve("TelescopeBone", telescope);
+                checkParent("telescope", tip, base);
+            }
+            const auto* exits = row.find("MuzzleBones");
+            if (!exits || exits->items.empty()) {
+                ++counts.missing;
+                location() << "missing MuzzleBones\n";
+                continue;
+            }
+            for (const auto& exit : exits->items) {
+                ++muzzle;
+                ++counts.muzzles;
+                const auto* bone = resolve("muzzle", &exit);
+                // A fixed launcher can group sibling exits into one salvo.
+                // Only a sliding rack needs to carry them along with it.
+                if (gun.recoilDistanceMesh != 0) checkParent("rack recoil", bone, base);
+                if (tip && row.numberAt("TelescopeRecoilDistance")
+                               .value_or(gun.recoilDistanceMesh) != 0) {
+                    checkParent("telescope recoil", bone, tip);
+                }
+                if (gun.turreted && bone != aim && bone != aim2) {
+                    checkParent("rack pitch", bone, pitch, pitch2);
+                }
+            }
+        }
+    }
+};
+
+void auditBones(const UnitDef& def, const lua::Value& blueprint, const Model& model,
+                BoneCounts& counts, std::ostream& out) {
+    const auto* weapons = blueprint.find("Weapon");
+    REQUIRE(weapons);
+    REQUIRE(weapons->items.size() == def.weapons.size());
+    std::map<const ModelBone*, std::size_t> yawOwners;
+    for (std::size_t i = 0; i < def.weapons.size(); ++i) {
+        WeaponBones{model, def, i, counts, out}.inspect(weapons->items[i], yawOwners);
+    }
+}
+
+TEST_CASE("bone audit locates detached and unresolved exits beyond the first mount",
+          "[sanity][bone-audit]") {
+    constexpr auto source = R"(UnitBlueprint { Physics = { MotionType = 'RULEUMT_None' }, Weapon = {
+        { Label = 'Fixed', RackBones = {{ RackBone = 0, MuzzleBones = {0} }} },
+        { Label = 'Main', Turreted = true, TurretBoneYaw = 'Ring',
+          TurretBonePitch = 'Pitch', TurretBoneMuzzle = 'Tip' },
+        { Label = 'Linked', Turreted = true, TurretBoneYaw = 'ring',
+          TurretBonePitch = 'Pitch', TurretBoneMuzzle = 'Tip',
+          TurretDualManipulators = true, TurretBoneDualPitch = 'Other',
+          TurretBoneDualMuzzle = 'OtherTip', RackBones = {
+              { RackBone = 'Pitch', MuzzleBones = {'Tip'} },
+              { RackBone = 'Other', MuzzleBones = {'OtherTip', 'Loose', 'Absent'} }
+          } }
+    } })";
+    const auto def = unitbp::load(source, "Example_unit.bp");
+    const auto blueprint = lua::parseTable(source);
+    REQUIRE(def);
+    REQUIRE(blueprint);
+    Model model;
+    model.bones = {{.name = "Hull"}, {.name = "Ring", .parent = 0},
+                   {.name = "Pitch", .parent = 1}, {.name = "Tip", .parent = 2},
+                   {.name = "Other", .parent = 1}, {.name = "OtherTip", .parent = 4},
+                   {.name = "Loose", .parent = 0}};
+    BoneCounts counts;
+    std::ostringstream report;
+    auditBones(*def, *blueprint, model, counts, report);
+    CHECK(counts.fixed == 1);
+    CHECK(counts.sharedYaw == 1);
+    CHECK(counts.missing == 0);
+    CHECK(counts.unresolved == 1);
+    CHECK(counts.hierarchy == 1);
+    CHECK(report.view().contains("Linked RackBones[2] MuzzleBones[2]: hierarchy: rack pitch 'Loose'"));
+    CHECK(report.view().contains("Linked RackBones[2] MuzzleBones[3]: unresolved muzzle 'Absent'"));
+}
+
+TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][corpus][bone-audit]") {
+    const auto root = unitRoot();
+    if (!std::filesystem::is_directory(root)) SKIP("no unit blueprints at " + root.string());
+    std::vector<std::filesystem::path> paths;
+    for (const auto& file : std::filesystem::recursive_directory_iterator{root}) {
+        if (file.is_regular_file() && file.path().filename().string().ends_with("_unit.bp")) {
+            paths.push_back(file.path());
+        }
+    }
+    std::ranges::sort(paths);
+    REQUIRE_FALSE(paths.empty());
+    BoneCounts counts;
+    std::size_t armed = 0, missingMeshes = 0;
+    for (const auto& path : paths) {
+        CAPTURE(path);
+        const auto def = unitbp::loadFile(path);
+        if (!def) {
+            FAIL_CHECK(def.error().message);
+            continue;
+        }
+        if (def->weapons.empty()) continue;
+        ++armed;
+        const auto mesh = unitbp::resolveMesh(*def, path, root.parent_path());
+        if (mesh.empty()) {
+            ++missingMeshes;
+            std::cout << path << ": missing mesh for " << def->weapons.size() << " weapons\n";
+            continue;
+        }
+        const auto model = scm::loadFile(mesh);
+        if (!model) {
+            FAIL_CHECK(mesh << ": " << model.error().message);
+            continue;
+        }
+        // Weapon keeps only the first rack. Inspect the remaining authored rows too.
+        const auto blueprint = lua::parseTableFile(path.string());
+        REQUIRE(blueprint);
+        auditBones(*def, *blueprint, *model, counts, std::cout);
+    }
+    std::cout << "weapon bones: blueprints=" << paths.size() << " armed=" << armed
+              << " weapons=" << (counts.turreted + counts.fixed + counts.unmounted)
+              << " missing-mesh=" << missingMeshes << " turreted=" << counts.turreted
+              << " fixed=" << counts.fixed << " unmounted=" << counts.unmounted
+              << " shared-yaw=" << counts.sharedYaw << " dual=" << counts.dual
+              << " incomplete-rigs=" << counts.incompleteRigs
+              << " racks=" << counts.racks << " rack-muzzles=" << counts.muzzles
+              << " telescopes=" << counts.telescopes << " numeric=" << counts.numeric
+              << " case-folded=" << counts.caseFolded << " missing=" << counts.missing
+              << " unresolved=" << counts.unresolved << " hierarchy=" << counts.hierarchy << '\n';
+    // A real turret must have a complete aim rig. Unused names on fixed guns,
+    // ancillary rack references and off-chain exits are reported separately.
+    CHECK(missingMeshes == 0);
+    CHECK(counts.turreted + counts.fixed > 0);
+    CHECK(counts.incompleteRigs == 0);
+    CHECK(counts.missing == 0);
 }
 
 /// Big enough that a long-range weapon placed at its centre still sees a target
