@@ -382,6 +382,9 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
         u.alphaIsOpacity > 0.5 ? 0.0 : (supCom ? tex2.a : tex1.a);
 
     const float3 albedo = mix(tex1.rgb, in.teamColour.rgb, teamMask);
+    // Flash light illuminates the paint. Adding it to the finished pixel bleaches
+    // every panel alike, especially where several shield sparks coincide.
+    const float3 blast = blastLightAt(in.world, u);
 
     const float3 N = shadingNormal;
     const float3 L = u.sunDirection;
@@ -455,16 +458,8 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
             aeonLight =
                 kAeonLightScale * u.lightingMultiplier * aeonLight
                 + u.shadowFill * (1.0 - aeonLight);
-            float3 blast = float3(0.0);
-            for (uint blastB = 0; blastB < 3; ++blastB) {
-                float blastDist = length(u.blastPos[blastB].xyz - in.world);
-                float blastAtten =
-                    saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-                blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-                    * blastAtten * blastAtten;
-            }
-            return float4(albedo * (emissive + aeonLight + aeonMultiplicative)
-                              + aeonAdditive + blast, tex2.b + 0.01);
+            return float4(albedo * (emissive + aeonLight + aeonMultiplicative + blast)
+                              + aeonAdditive, tex2.b + 0.01);
         }
         if (variant > 1.5 && variant < 2.5) {
             // SERAPHIM, from `effects/mesh.fx`'s UnitFalloffPS (mesh.fx:2649-2684).
@@ -504,17 +499,9 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
             float3 seraLight =
                 u.sunColour * saturate(dot(N, L)) * seraShadow + u.sunAmbience;
             seraLight = seraLight + (1.0 - seraLight) * u.shadowFill;
-            float3 blast = float3(0.0);
-            for (uint blastB = 0; blastB < 3; ++blastB) {
-                float blastDist = length(u.blastPos[blastB].xyz - in.world);
-                float blastAtten =
-                    saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-                blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-                    * blastAtten * blastAtten;
-            }
-            const float3 seraColour = tex1.rgb * seraLight + seraEnv + seraAdditive
+            const float3 seraColour = tex1.rgb * (seraLight + blast) + seraEnv + seraAdditive
                 + seraSheen;
-            return float4(seraColour + blast, tex2.b + 0.01);
+            return float4(seraColour, tex2.b + 0.01);
         }
         if (variant > 2.5 && variant < 3.5) {
             // WRECKAGE, from `effects/mesh.fx`'s WreckagePS (mesh.fx:2334-2357).
@@ -564,15 +551,7 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
                 + 0.5 * tex2.r
                       * environment.sample(texSampler, reflect(-V, N)).rgb;
             const float metalEmissive = kSupComGlowMultiplier * tex2.b;
-            float3 blast = float3(0.0);
-            for (uint blastB = 0; blastB < 3; ++blastB) {
-                float blastDist = length(u.blastPos[blastB].xyz - in.world);
-                float blastAtten =
-                    saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-                blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-                    * blastAtten * blastAtten;
-            }
-            return float4(albedo * (metalEmissive + light) + metalAdditive + blast,
+            return float4(albedo * (metalEmissive + light + blast) + metalAdditive,
                           tex2.b + 0.01);
         }
         if (variant > 4.5 && variant < 5.5) {
@@ -594,16 +573,8 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
                 + u.sunAmbience;
             insectLight = u.lightingMultiplier * insectLight
                 + (1.0 - insectLight) * u.shadowFill;
-            float3 blast = float3(0.0);
-            for (uint blastB = 0; blastB < 3; ++blastB) {
-                float blastDist = length(u.blastPos[blastB].xyz - in.world);
-                float blastAtten =
-                    saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-                blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-                    * blastAtten * blastAtten;
-            }
-            return float4(albedo * (insectEmissive + insectLight) + insectAdditive
-                              + blast, tex2.b + 0.01);
+            return float4(albedo * (insectEmissive + insectLight + blast)
+                              + insectAdditive, tex2.b + 0.01);
         }
         const float phongAmount = phongAmountBase;
         const float3 phongAdditive = kSupComPhongCoeff * pow(phongAmount, 2.0) * tex2.g;
@@ -616,16 +587,8 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
         const float3 rim = kSupComPhongCoeff * tex2.g
                            * pow(1.0 - saturate(dot(N, V)), 3.0) * 0.6;
 
-        float3 blast = float3(0.0);
-        for (uint blastB = 0; blastB < 3; ++blastB) {
-            float blastDist = length(u.blastPos[blastB].xyz - in.world);
-            float blastAtten =
-                saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-            blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-                * blastAtten * blastAtten;
-        }
-        return float4(albedo * (emissive + light + phongMultiplicative)
-                          + phongAdditive + rim + blast, 1.0);
+        return float4(albedo * (emissive + light + phongMultiplicative + blast)
+                          + phongAdditive + rim, 1.0);
     }
 
     // Recoil: tex1.a is the mask; tex2.r is self-illumination and tex2.g is
@@ -645,17 +608,9 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
     // Fresnel rim on the same mask: the reflectivity channel decides how much
     // sky an edge catches, so matte surfaces do not glow.
     specular += kUnitSpecular * shininess * pow(1.0 - saturate(dot(N, V)), 3.0) * 0.5;
-    float3 blast = float3(0.0);
-    for (uint blastB = 0; blastB < 3; ++blastB) {
-        float blastDist = length(u.blastPos[blastB].xyz - in.world);
-        float blastAtten =
-            saturate(1.0 - blastDist / max(u.blastPos[blastB].w, 0.001));
-        blast += u.blastColour[blastB].rgb * u.blastColour[blastB].a
-            * blastAtten * blastAtten;
-    }
     light = mix(light, kRecoilEnvironment, shininess);  // Recoil's flat sky
     light += float3(selfIllum);                   // self-illum
-    return float4(albedo * light + specular + blast, 1.0);
+    return float4(albedo * (light + blast) + specular, 1.0);
 }
 
 // SHIELD SHELLS, from `effects/mesh.fx`'s per-faction shield shaders.

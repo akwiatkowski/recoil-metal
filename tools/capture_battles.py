@@ -25,15 +25,12 @@ TRIALS = {
 }
 OPENING, FOLLOW_THROUGH = 0.1, 0.6
 MAX_ERROR_DEG = 4.0
-# At 720p the smallest unobscured hull covers >150 blue pixels. The Gauss
-# flash and an incoming plasma hit can hide the entire hull for one sample.
+# At 720p clear hulls cover >150 blue pixels. Shield glare also beats red
+# by 36, but never beats green by 12 in the washed-out centre.
 MIN_HULL_PIXELS = 40
-MIN_BLUE_EXCESS = 36
+MIN_BLUE_OVER_RED = 36
+MIN_BLUE_OVER_GREEN = 12
 MIN_CONTRAST = 32
-# SCMP_009 trial: clear hulls have at most one pixel this bright in the
-# central patch, while the two occluding flashes cover over 1,000 pixels.
-FLASH_LUMA = 210
-MIN_FLASH_PIXELS = 500
 
 
 def main() -> int:
@@ -59,7 +56,6 @@ def main() -> int:
     for unit, distance in TRIALS.items():
         frames = {}
         for side, gap in (("east", 90), ("west", -90)):
-            hull_seen = False
             for seconds in (OPENING, FOLLOW_THROUGH):
                 png = args.output / f"{unit}-{side}-{seconds}s.png"
                 log = png.with_suffix(".log")
@@ -72,14 +68,10 @@ def main() -> int:
                     images.append(str(png))
                     frames[side, seconds] = world
                     aim = check_alignment(log.read_text(), unit, seconds)
-                    visible = check_subject(world)
-                    hull_seen |= visible
-                    subject = "hull" if visible else "flash obscures hull"
-                    print(f"{png.stem}: {subject}, {aim}", flush=True)
+                    hull_pixels = check_subject(world)
+                    print(f"{png.stem}: {hull_pixels} hull pixels, {aim}", flush=True)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     failures.append(f"{png.stem}: {error} (see {log})")
-            if not hull_seen:
-                failures.append(f"{unit} {side}: no unobscured trial unit in the sequence")
         for (side, seconds), frame in frames.items():
             if seconds == FOLLOW_THROUGH and (side, OPENING) in frames:
                 if not changed(frames[side, OPENING], frame):
@@ -105,19 +97,22 @@ def capture(command: list[str], png: Path, log: Path) -> Image.Image:
         return image.crop((0, HEIGHT // 2 - 130, WIDTH, HEIGHT // 2 + 130)).convert("RGB")
 
 
-def check_subject(world: Image.Image) -> bool:
+def check_subject(world: Image.Image) -> int:
     # Army zero's blue hull, below its health bar. Terrain alone isn't a battle.
     x, y = world.width // 2, world.height // 2
     centre = world.crop((x - 40, y - 24, x + 40, y + 16))
     darkest, brightest = centre.convert("L").getextrema()
-    blue = ImageChops.subtract(centre.getchannel("B"), centre.getchannel("R"))
-    if brightest - darkest >= MIN_CONTRAST and sum(blue.histogram()[MIN_BLUE_EXCESS:]) >= MIN_HULL_PIXELS:
-        return True
-    # A flash can wash out the centre, but not the surrounding firing lane.
-    low, high = world.convert("L").getextrema()
-    if high - low >= MIN_CONTRAST and sum(centre.convert("L").histogram()[FLASH_LUMA:]) >= MIN_FLASH_PIXELS:
-        return False
-    raise ValueError("no trial hull or localized flash at the camera centre")
+    pixels = centre.load()
+    hull_pixels = 0
+    for row in range(centre.height):
+        for column in range(centre.width):
+            red, green, blue = pixels[column, row]
+            if blue - red >= MIN_BLUE_OVER_RED and blue - green >= MIN_BLUE_OVER_GREEN:
+                hull_pixels += 1
+    contrast = brightest - darkest
+    if contrast < MIN_CONTRAST or hull_pixels < MIN_HULL_PIXELS:
+        raise ValueError(f"no visible trial hull: {hull_pixels} blue pixels, contrast {contrast}")
+    return hull_pixels
 
 
 def check_alignment(log: str, unit: str, seconds: float) -> str:
