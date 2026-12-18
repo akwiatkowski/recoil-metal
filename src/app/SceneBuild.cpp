@@ -374,7 +374,10 @@ void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
     });
     if (std::ranges::none_of(batches, [](const auto& batch) {
             return !batch.secondaryTurrets.mounts.empty();
-        })) return;
+        })) {
+        publishLaunchPoses();
+        return;
+    }
 
     // Index this tick's launches once. Only physical mount owners consume a
     // shot: a weapon alias cannot override its parent's traverse.
@@ -438,6 +441,8 @@ void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
                                                gAppTickRate.secondsPerTick());
         }
     }
+    // A child mount needs the just-slewed pose of every ancestor.
+    publishLaunchPoses();
 }
 
 static rm::BuilderAimAngles interpolateAim(const UnitScene::SecondaryAim& pose, float alpha) {
@@ -464,13 +469,7 @@ static rm::BoneTransform poseJoint(const rm::SecondaryTurrets::Joint& joint,
             posed.translation[axis] += direction[axis] * travel;
         return posed;
     }
-    // The sim's second yaw is relative to the primary traverse. On a
-    // separate ring both angles turn about that ring, not the first one.
-    float angle = 0.0f;
-    if (joint.axis & rm::kTurretYawBone) angle += angles.yaw;
-    if (joint.axis & rm::kTurretYaw2Bone) angle += angles.yaw2;
-    if (joint.axis & rm::kTurretPitchBone) angle += angles.pitch;
-    if (joint.axis & rm::kTurretPitch2Bone) angle += angles.pitch2;
+    const float angle = joint.rotation(angles);
     if (angle == 0.0f) return parent;
     return rm::rotateJoint(parent, joint.pivot, joint.direction, angle);
 }

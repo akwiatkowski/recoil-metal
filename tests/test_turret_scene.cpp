@@ -100,6 +100,7 @@ TEST_CASE("a lofted launch raises the drawn barrel, flash and ribbon without cha
         .visualBarrel=rm::test::at(0, 0, 3)};
     scene.events.emit(shot);
     scene.publish(1);
+    scene.advanceSecondaryTurrets(0);
     scene.publish(1); // The capture path re-publishes its final tick.
     scene.gatherForDrawing();
     REQUIRE(scene.batches[0].instances.size() == 1);
@@ -117,6 +118,7 @@ TEST_CASE("a lofted launch raises the drawn barrel, flash and ribbon without cha
     CHECK((*trail)[2] == Approx(2.4f).margin(0.001f));
     scene.events.beginFrame(1);
     scene.publish(2);
+    scene.advanceSecondaryTurrets(1);
     const auto recovering = scene.primaryPose(shooter);
     CHECK(std::abs(recovering.pitch) == Approx(std::atan2(3.0f, 4.0f)
         - gun.turretPitchSpeedRadPerSecond * rm::app::gAppTickRate.secondsPerTick()).margin(0.001f));
@@ -258,6 +260,56 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     REQUIRE(rest);
     CHECK((*rest)[0] == Approx(104.0f));
     CHECK((*rest)[2] == Approx(106.0f));
+}
+
+TEST_CASE("a secondary under a turned torso fires down the drawn bore on its first tick",
+          "[turret][trial-aim]") {
+    rm::app::UnitScene scene;
+    auto& tank = scene.definitions.emplace_back(turretTank());
+    auto& model = scene.models.emplace_back(turretModel());
+    // The parent ring has already yawed east. Its child's barrel must
+    // counter-rotate in the parent frame to fire back toward -Z.
+    model.bones.insert(model.bones.end(), {
+        {.name="Arm", .parent=1, .globalOffset={2,1,0}},
+        {.name="Exit", .parent=4, .globalOffset={2,1,3}},
+    });
+    auto side = tank.weapons.front();
+    side.turretYawBone = side.turretPitchBone = "Arm";
+    side.muzzleBone = "Exit";
+    tank.weapons.push_back(side);
+    tank.meshToElmos = 1;
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), 1.0f);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    auto& batch = scene.batches.emplace_back(rm::UnitBatch{
+        .model=&model, .turretAim=rig.rig, .turretWeapon=0,
+        .secondaryTurrets=std::move(rig.secondaryTurrets)});
+    scene.setBatchForType(type, 0);
+    const auto shooter = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(tank.health)});
+    scene.store.motion()[shooter.index].turretYaw = rm::sim::kBradQuarterTurn;
+    const rm::sim::Event shot{.kind=rm::sim::EventKind::WeaponFired, .unit=shooter,
+        .visualWeaponIndex=1, .launchVelocity=rm::test::at(0,0,-10)};
+    scene.events.emit(shot);
+    scene.publish(1);
+    scene.advanceSecondaryTurrets(0);
+    scene.gatherForDrawing();
+    REQUIRE(batch.instances.size() == 1);
+    const auto& instance = batch.instances.front();
+    CHECK(instance.turretYaw == Approx(std::numbers::pi_v<float> / 2));
+    // Check the GPU palette directly, independently of trialAlignment.
+    const auto joint = batch.secondaryTurrets.boneJoints.at(5);
+    REQUIRE(joint != 0);
+    const auto& arm = batch.secondaryPoses.at(joint - 1);
+    const auto direction = rm::rotateByQuaternion(arm.rotation, {0,0,1});
+    CHECK(direction[0] == Approx(1.0f).margin(0.001f));
+    const auto muzzle = scene.weaponMuzzle(shooter, {}, 0, &instance, 1);
+    REQUIRE(muzzle);
+    CHECK((*muzzle)[2] == Approx(-5.0f).margin(0.001f));
+    auto sideways = shot;
+    sideways.launchVelocity = rm::test::at(1,0,0);
+    REQUIRE(scene.trialAlignment(sideways));
+    CHECK(*scene.trialAlignment(sideways) == Approx(90).margin(0.01));
 }
 
 TEST_CASE("secondary guns track the simulated shot through a moving contact",

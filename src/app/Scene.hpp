@@ -139,6 +139,7 @@ struct UnitScene {
     std::unordered_map<UnitIndex, LaunchPose> launchPoses;
     [[nodiscard]] BuilderAimAngles primaryPose(sim::UnitId id) const;
     void publishLaunchPoses();
+    void copyLaunchPoses();
 
     /// The posed tip of one weapon's muzzle. After the primary tip, indices
     /// select the dual arm or linked exits. Tick consumers use the published hull. For a live
@@ -1096,7 +1097,8 @@ struct UnitScene {
             const float pitch = -std::atan2(sim::fxToFloat(v[1]), std::max(speed, 1.0f));
             hull.pitch = sim::bradFromRadians(std::clamp(pitch, -0.38f, 0.38f));
         }
-        publishLaunchPoses();
+        // A headless capture publishes the final tick again without stepping.
+        if (snapshotPrevious.tick == tick) copyLaunchPoses();
         ++snapshotRevision;
     }
 

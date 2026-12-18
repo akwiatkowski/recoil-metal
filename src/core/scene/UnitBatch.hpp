@@ -85,6 +85,16 @@ struct SecondaryTurrets {
         std::array<float, 3> direction;
         /// One-based physical slider; zero denotes an aiming rotation.
         std::uint32_t slide = 0;
+
+        /// A separate dual ring uses its arm yaw relative to the main traverse.
+        [[nodiscard]] float rotation(BuilderAimAngles angles) const noexcept {
+            float angle = 0;
+            if (axis & kTurretYawBone) angle += angles.yaw;
+            if (axis & kTurretYaw2Bone) angle += angles.yaw2;
+            if (axis & kTurretPitchBone) angle += angles.pitch;
+            if (axis & kTurretPitch2Bone) angle += angles.pitch2;
+            return angle;
+        }
     };
     std::vector<Mount> mounts;
     std::vector<Joint> joints;
