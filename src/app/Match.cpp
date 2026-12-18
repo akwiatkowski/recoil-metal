@@ -2783,6 +2783,7 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         emitters.clear();
         for (rm::UnitIndex slot = 0; slot < scene.store.slotCount(); ++slot) {
             const rm::sim::MoveState& motion = scene.store.motion()[slot];
+            if (motion.surfaceWater || motion.belowWater || motion.airborne) continue;
             emitters.push_back(rm::DustEmitter{
                 .position = {rm::sim::fxToFloat(scene.store.transforms()[slot].x),
                              rm::sim::fxToFloat(scene.store.transforms()[slot].y),

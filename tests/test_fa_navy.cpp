@@ -15,6 +15,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "app/NavalEffects.hpp"
 #include "app/SceneBuild.hpp"  // motionFor — the one derivation both spawn paths use
 #include "core/map/HeightField.hpp"
 #include "core/sim/Combat.hpp"
@@ -120,6 +121,83 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE("A moving ship parts water at the bow and trails a widening wake", "[fa-navy][naval-fx]") {
+    auto field = flatField();
+    rm::app::UnitScene scene;
+    scene.hasWater = true;
+    scene.waterLevelElmos = 80.0f;
+    const auto ship = shipDef();
+    rm::Model hull;
+    hull.boundsMin = {-3, -1, -16};
+    hull.boundsMax = {3, 5, 20};
+    const auto id = scene.store.spawn({
+        .transform = {.x = Fx::fromInt(300), .y = Fx::fromInt(80), .z = Fx::fromInt(300)},
+        .motion = rm::app::motionFor(ship, 0),
+    });
+    auto& motion = scene.store.motion()[id.index];
+    std::vector<rm::Particle> particles;
+    motion.moving = true;
+    rm::app::emitNavalEffects(particles, scene, id, ship, hull, field, 0);
+    CHECK(particles.empty()); // An order, but no displacement yet.
+
+    motion.stepX = Fx::fromInt(3);
+    rm::app::emitNavalEffects(particles, scene, id, ship, hull, field, 0);
+    bool bowLeft = false, bowRight = false, sternLeft = false, sternRight = false;
+    for (const auto& foam : particles) {
+        CHECK(foam.origin[1] == Approx(80));
+        CHECK(foam.velocity[1] == 0.0f);
+        CHECK((foam.origin[2] - 300.0f) * foam.velocity[2] > 0.0f);
+        if (foam.origin[0] > 310.0f) {
+            if (foam.velocity[2] < 0.0f) bowLeft = true;
+            if (foam.velocity[2] > 0.0f) bowRight = true;
+        }
+        if (foam.origin[0] < 290.0f) {
+            if (foam.velocity[2] < 0.0f) sternLeft = true;
+            if (foam.velocity[2] > 0.0f) sternRight = true;
+        }
+    }
+    CHECK(bowLeft);
+    CHECK(bowRight);
+    CHECK(sternLeft);
+    CHECK(sternRight);
+
+    particles.clear();
+    SECTION("only the bow crosses the shoreline") {
+        field.setElevationRect(39, 30, 50, 45, 90.0f);
+        rm::app::emitNavalEffects(particles, scene, id, ship, hull, field, 0);
+        REQUIRE_FALSE(particles.empty());
+        for (const auto& foam : particles) CHECK(foam.origin[0] < 300.0f);
+    }
+    SECTION("a diving hull stops leaving foam before its layer commits") {
+        scene.store.transforms()[id.index].y = Fx::fromInt(79);
+        rm::app::emitNavalEffects(particles, scene, id, ship, hull, field, 0);
+        CHECK(particles.empty());
+    }
+    SECTION("a beached hull leaves no foam") {
+        field.baseHeight = 90;
+        rm::app::emitNavalEffects(particles, scene, id, ship, hull, field, 0);
+        CHECK(particles.empty());
+    }
+}
+
+TEST_CASE("A submerged impact stays below the waterline without a surface splash",
+          "[fa-navy][naval-fx]") {
+    constexpr float water = 80;
+    for (auto impact : {rm::sim::ImpactType::Underwater, rm::sim::ImpactType::UnitUnderwater,
+                        rm::sim::ImpactType::ProjectileUnderwater, rm::sim::ImpactType::Terrain}) {
+        const rm::sim::Event strike{.kind = rm::sim::EventKind::ProjectileImpact,
+                                    .at = {Fx{}, Fx::fromInt(78), Fx{}}, .impactType = impact};
+        std::vector<rm::Particle> particles;
+        rm::emitCombatEffects(particles, {&strike, 1}, nullptr, nullptr, 0.1f, {}, {}, {}, nullptr, &water);
+        REQUIRE_FALSE(particles.empty());
+        for (const auto& cloud : particles) {
+            CHECK(cloud.origin[1] == Approx(78));
+            CHECK(cloud.origin[1] + cloud.velocity[1] * cloud.lifetime <= water);
+            CHECK(cloud.colour[2] > cloud.colour[0]);
+        }
+    }
+}
 
 TEST_CASE("C-324: an experimental surfacing sub spawns on the surface, an ordinary one submerged",
           "[fa-navy]") {
@@ -953,6 +1031,15 @@ TEST_CASE("C-169: a shell crossing the waterline dies as a Water impact with spl
     REQUIRE(std::ranges::any_of(impacts, [](const rm::sim::Event& event) {
         return event.kind == rm::sim::EventKind::ProjectileImpact
                && event.impactType == rm::sim::ImpactType::Water;
+    }));
+    std::vector<rm::Particle> particles;
+    rm::emitCombatEffects(particles, impacts);
+    CHECK(std::ranges::any_of(particles, [](const auto& crest) {
+        return (crest.flags & rm::kParticleRing) && crest.origin[1] == 80.0f
+               && crest.growth > 0.0f && crest.velocity[1] == 0.0f;
+    }));
+    CHECK(std::ranges::any_of(particles, [](const auto& spray) {
+        return spray.origin[1] == 80.0f && spray.velocity[1] > 0.0f && spray.acceleration[1] < 0.0f;
     }));
     // The Water impact still splashes: the submerged hull 12 elmos under the
     // crossing point takes damage from the blast.

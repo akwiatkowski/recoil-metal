@@ -56,6 +56,37 @@ inline constexpr float kDeathSmokeLifetime = 2.5f;
             sim::fxToFloat(event.at[2])};
 }
 
+// The water's response is separate from the projectile's own impact material.
+void splash(std::vector<Particle>& into, std::array<float, 3> at, float blastRadius) {
+    const float size = std::min(4.0f + 0.5f * blastRadius, 18.0f);
+    into.push_back(Particle{
+        .origin = at,
+        .velocity = {},
+        .lifetime = 1.5f,
+        .colour = {0.52f, 0.76f, 0.82f, 0.85f},
+        .size = 1.5f * size,
+        .growth = 4.5f * size,
+        .flags = kParticleWaterSurface | kParticleFlat | kParticleRing,
+    });
+    // The tight central jet rises above a lower, outward-breaking crown.
+    constexpr std::array<std::array<float, 2>, 5> jets{{
+        {0, 0}, {1, 0.25f}, {-1, -0.25f}, {-0.25f, 1}, {0.25f, -1},
+    }};
+    for (const auto& jet : jets) {
+        const float rise = jet[0] == 0 ? 6.0f : 4.0f;
+        into.push_back(Particle{
+            .origin = at,
+            .velocity = {jet[0] * size, rise * size, jet[1] * size},
+            .lifetime = 0.65f,
+            .colour = {0.58f, 0.76f, 0.82f, 0.85f},
+            .size = size,
+            .growth = size,
+            .acceleration = {0, -3.0f * rise * size, 0},
+            .flags = kParticleWaterSurface,
+        });
+    }
+}
+
 } // namespace
 
 void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> events,
@@ -284,11 +315,19 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             break;
         }
         case sim::EventKind::ProjectileImpact: {
-            const std::array<float, 3> at = atOf(event);
+            auto at = atOf(event);
+            // A seabed strike is a Terrain event, but shouldn't throw dry dirt.
+            const auto impactType = event.impactType == sim::ImpactType::Terrain
+                                   && waterLevelElmos && at[1] < *waterLevelElmos
+                               ? sim::ImpactType::Underwater : event.impactType;
             const char* field = "FxImpactNone";
-            switch (event.impactType) {
+            switch (impactType) {
             case sim::ImpactType::Terrain: field="FxImpactLand"; break;
-            case sim::ImpactType::Water: field="FxImpactWater"; break;
+            case sim::ImpactType::Water:
+                if (waterLevelElmos) at[1] = *waterLevelElmos;
+                splash(into, at, sim::fxToFloat(event.blastRadiusElmos));
+                field = "FxImpactWater";
+                break;
             case sim::ImpactType::Underwater:
             case sim::ImpactType::UnitUnderwater: field="FxImpactUnderWater"; break;
             case sim::ImpactType::Projectile: field="FxImpactProjectile"; break;
@@ -300,6 +339,23 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             default: break;
             }
             const bool classAuthored = burst(event.visualId + "#" + field, at, direction);
+            if (impactType == sim::ImpactType::Water) break;
+            if (impactType == sim::ImpactType::Underwater || impactType == sim::ImpactType::UnitUnderwater
+                || impactType == sim::ImpactType::ProjectileUnderwater) {
+                if (classAuthored) break;
+                // Keep the pressure cloud at the strike, not at the waterline.
+                const float rise = waterLevelElmos ? std::clamp(*waterLevelElmos - at[1], 0.0f, 8.0f)
+                                                   : 8.0f;
+                into.push_back(Particle{
+                    .origin = at,
+                    .velocity = {0, rise, 0},
+                    .lifetime = 1.0f,
+                    .colour = {0.20f, 0.54f, 0.65f, 0.70f},
+                    .size = 5.0f,
+                    .growth = 10.0f,
+                });
+                break;
+            }
             bool terrainAuthored = false;
             if (event.impactType == sim::ImpactType::Terrain && visuals != nullptr) {
                 if (const auto spec = visuals->terrainImpact.find(foldedVisualKey(event.visualId));

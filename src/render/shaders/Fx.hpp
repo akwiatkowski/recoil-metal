@@ -86,7 +86,8 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
     // quick rise and a slow decay is what a real puff looks like without needing a
     // curve stored per particle.
     const float fadeIn = saturate(t / (0.15 * life));
-    const float alpha = fadeIn * remaining * remaining;
+    // A crest touches its hull immediately; fading in would leave a gap behind it.
+    const float alpha = ((p.flags & 8u) ? 1.0 : fadeIn) * remaining * remaining;
 
     // Triangle strip: left/right on each row. Walking the perimeter would
     // draw one wedge of a puff twice and leave the opposite wedge empty.
@@ -103,7 +104,17 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
                                        u.viewProjection[2][1]));
 
     float3 corner3 = world + (right * corner.x + up * corner.y) * size * 0.5;
-    if (textured) {
+    if (!textured && (p.flags & 1u)) {
+        // Surface foam drifts in XZ without the billboard's vertical settling.
+        const float2 tangent = float3(p.axis).xz;
+        const float2 offset = dot(tangent, tangent) > 0.0
+            ? tangent * (2.8 * corner.y) + float2(tangent.y, -tangent.x) * corner.x
+            : corner;
+        corner3 = float3(p.origin) + float3(p.velocity) * t
+                + float3(offset.x, 0.0, offset.y) * (size * 0.5);
+    }
+    const bool softStrip = !textured && p.length > 0;
+    if (textured || softStrip) {
         // Retail `particle.fx` drag branch (docs/shader-metal-port.md §3.2):
         // `e^-kt` with the file's literal 2.71828183 base. Dragged motion
         // integrates to `v*(1-e^-kt)/k`; k<=0 coasts exactly, so unflagged
@@ -214,6 +225,7 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],
     // circle reads as a coin; the falloff is what makes overlapping puffs merge
     // into a cloud rather than stacking as discs.
     const float r = length(in.offset);
+    if (in.flags & 4u) return in.colour * saturate(1.0 - abs(r - 0.84) * 7.0);
     // Linear rather than squared. Squared looked right in the abstract and shrank
     // the visible core of a puff to a fraction of its quad, so a 17-elmo puff read
     // as a speck — most of the sprite was spent on a gradient too faint to see.

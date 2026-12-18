@@ -1122,9 +1122,11 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                             && (override == nullptr || !override->skipWater);
     const auto* uploadedParticles = particleBuffer_ ? static_cast<const Particle*>(particleBuffer_->contents())
         + instanceSlot_ * kMaxParticles : nullptr;
+    bool surfaceParticles = false;
     bool refractingParticles = false;
     if (override == nullptr && uploadedParticles) {
         for (std::size_t i=0; i<particleCount_; ++i) {
+            surfaceParticles |= (uploadedParticles[i].flags & kParticleWaterSurface) != 0;
             const auto id = uploadedParticles[i].material;
             if (id < weaponTextures_.size() && weaponTextures_[id].uniforms[12] == 5) {
                 refractingParticles = true; break;
@@ -1763,7 +1765,8 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     // pass renders at a quarter resolution into a texture the water then samples
     // through a wave normal, so what arrives is a smear — and dust is the one thing
     // in the scene whose whole appearance is a soft gradient.
-    const auto drawParticles = [&](bool refracting) {
+    // Foam and spray share the late pass, without requiring a refraction blit.
+    const auto drawParticles = [&](bool afterWater) {
       if (particleCount_ > 0 && particlePipeline_ != nullptr && override == nullptr) {
         encoder->setCullMode(MTL::CullModeNone); // Retail particle techniques are double-sided.
         encoder->setRenderPipelineState(particlePipeline_);
@@ -1778,11 +1781,13 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                               + instanceSlot_ * kMaxParticles;
         for (std::size_t first = 0; first < particleCount_;) {
             std::size_t end = first + 1;
-            while (end < particleCount_ && particles[end].material == particles[first].material) ++end;
             const auto id = particles[first].material;
+            const auto surface = particles[first].flags & kParticleWaterSurface;
+            while (end < particleCount_ && particles[end].material == id
+                   && (particles[end].flags & kParticleWaterSurface) == surface) ++end;
             const bool textured = id < weaponTextures_.size();
             const bool isRefraction = textured && weaponTextures_[id].uniforms[12] == 5;
-            if (isRefraction != refracting) { first=end; continue; }
+            if ((isRefraction || surface) != afterWater) { first=end; continue; }
             const float hasRamp = textured && weaponTextures_[id].ramp ? 1.0f : 0.0f;
             encoder->setFragmentTexture(textured ? weaponTextures_[id].texture : groundTexture_, 0);
             encoder->setFragmentTexture(hasRamp > 0 ? weaponTextures_[id].ramp : groundTexture_, 1);
@@ -1875,8 +1880,8 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                                        NS::UInteger{0});
     }
 
-    if (refractingParticles) {
-        if (wantsWater) captureScene();
+    if (refractingParticles || surfaceParticles) {
+        if (wantsWater && refractingParticles) captureScene();
         drawParticles(true);
     }
 

@@ -11,6 +11,10 @@
 
 namespace rm {
 
+inline constexpr std::uint32_t kParticleFlat = 1u;
+inline constexpr std::uint32_t kParticleRing = 4u;
+inline constexpr std::uint32_t kParticleWaterSurface = 8u; // Draw above water, not through its absorption.
+
 // One particle, laid out for direct upload with no repacking.
 //
 // What is stored is a particle's WHOLE HISTORY rather than its current state: the
@@ -39,7 +43,7 @@ struct Particle {
 
     float size = 1.0f;   ///< elmos across, at birth
     float growth = 0.0f; ///< elmos per second; dust swells as it disperses
-    std::array<float, 3> axis{}; ///< textured strip direction; zero length means billboard
+    std::array<float, 3> axis{}; ///< strip direction, or crest tangent for flat procedural foam
     float length = 0.0f;
     std::uint32_t material = UINT32_MAX; ///< no material retains the procedural particle
     std::array<float, 3> acceleration{};
@@ -51,7 +55,7 @@ struct Particle {
     /// coasts; positive decays velocity as `v*(1-e^-kt)/k`
     /// (`shader-metal-port.md §3.2`). Zero on non-weapon particles.
     float drag = 0.0f;
-    std::uint32_t flags = 0; ///< bit 0: flat in world XZ plane; bit 1: ribbon segment
+    std::uint32_t flags = 0; ///< bit 0: flat XZ; bit 1: ribbon; bit 2: ring; bit 3: water surface
     /// For a ribbon segment (flags bit 1): the trail-relative coordinate at the strip's
     /// origin end and at its far end, 0 at the projectile's head and 1 at the authored
     /// TrailLength. The texture, ramp and colour mix read this rather than the segment's

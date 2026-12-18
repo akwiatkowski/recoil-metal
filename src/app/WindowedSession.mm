@@ -2418,6 +2418,7 @@ int runWindowed(const Session& session) {
                     continue;
                 }
                 const rm::sim::MoveState& motion = units.store.motion()[slot];
+                if (motion.surfaceWater || motion.belowWater || motion.airborne) continue;
                 const rm::sim::Transform& at = units.store.transforms()[slot];
                 dustEmitters.push_back(rm::DustEmitter{
                     .position = {rm::sim::fxToFloat(at.x), rm::sim::fxToFloat(at.y),
