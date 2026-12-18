@@ -108,13 +108,12 @@ struct UnitScene {
     void logTrialAlignment();
 
     /// The posed tip of one weapon's muzzle — `muzzleIndex` 1 names the dual
-    /// manipulator's barrel, anything else the primary. The pose is the SIM's:
-    /// `MoveState::turretYaw`/`turretPitch` converted here, the same two scalars
-    /// the instance buffer carries, so a flash and the shot it marks sit on one
-    /// point by construction.
+    /// manipulator's barrel. Tick consumers use the simulation pose. For a live
+    /// frame, use the very instance sent to Metal, including its interpolated hull.
     [[nodiscard]] std::optional<std::array<float,3>> weaponMuzzle(rm::sim::UnitId id,
                                                                 std::string_view key,
-                                                                int muzzleIndex = 0) const {
+                                                                int muzzleIndex = 0,
+                                                                const rm::UnitInstance* drawnPose = nullptr) const {
         if (!store.alive(id)) return std::nullopt;
         const auto* def = catalog.def(store.typeAt(id.index));
         if (!def) return std::nullopt;
@@ -172,7 +171,12 @@ struct UnitScene {
                     // presentation-side map, no second integrator to drift.
                     rm::BuilderAimAngles angles{};
                     const std::span<const rm::sim::MoveState> motion = store.motion();
-                    if (id.index < motion.size()) {
+                    if (drawnPose) {
+                        angles.yaw = drawnPose->turretYaw;
+                        angles.pitch = drawnPose->turretPitch;
+                        angles.yaw2 = drawnPose->turretYaw2;
+                        angles.pitch2 = drawnPose->turretPitch2;
+                    } else if (id.index < motion.size()) {
                         angles.yaw = rm::sim::radiansFromBrad(motion[id.index].turretYaw);
                         angles.pitch =
                             rm::sim::radiansFromBrad(motion[id.index].turretPitch);
@@ -193,22 +197,22 @@ struct UnitScene {
                     // signed travel along the barrel reproduces retail's
                     // `SetGoal(0,0,RackRecoilDistance)`, where negative kicks
                     // backwards and positive forwards.
-                    const rm::RecoilSlide* slide = nullptr;
-                    if (const auto slid = recoilShown.find(id.index);
-                        slid != recoilShown.end()) {
-                        slide = &slid->second;
+                    rm::RecoilSlide slide;
+                    if (drawnPose) {
+                        slide = {drawnPose->recoil, drawnPose->recoilTelescope};
+                    } else if (const auto slid = recoilShown.find(id.index); slid != recoilShown.end()) {
+                        slide = slid->second;
                     }
                     const std::uint32_t recoilBits =
                         muzzleBone < drawn.recoilFlags.size()
                             ? drawn.recoilFlags[muzzleBone]
                             : 0U;
                     const float travel =
-                        (slide != nullptr && (recoilBits & rm::kBuilderRecoilBone) != 0U
-                             ? slide->rack * drawn.recoilDistanceElmos
+                        ((recoilBits & rm::kBuilderRecoilBone) != 0U
+                             ? slide.rack * drawn.recoilDistanceElmos
                              : 0.0f)
-                        + (slide != nullptr
-                               && (recoilBits & rm::kBuilderTelescopeBone) != 0U
-                               ? slide->telescope * drawn.telescopeDistanceElmos
+                        + ((recoilBits & rm::kBuilderTelescopeBone) != 0U
+                               ? slide.telescope * drawn.telescopeDistanceElmos
                                : 0.0f);
                     if (travel != 0.0f) {
                         const std::array<float,3> tru = rm::applyBuilderAim(
@@ -229,6 +233,11 @@ struct UnitScene {
                     }
                     local = {posed[0] * scale, posed[1] * scale, posed[2] * scale};
                 }
+            }
+            if (drawnPose) {
+                return rm::boneWorldPosition({.translation=local}, {
+                    .position=drawnPose->position, .rotationX=drawnPose->rotationX,
+                    .rotationY=drawnPose->rotationY, .rotationZ=drawnPose->rotationZ});
             }
             const auto& transform = store.transforms()[id.index];
             constexpr float radiansPerBrad = 6.283185307179586f / 65536;
@@ -299,6 +308,10 @@ struct UnitScene {
         }
         return std::nullopt;
     }
+
+    /// Pose the most recent emission on a frame copy, never on the simulation
+    /// event or the persistent particle pool. Call after gatherForDrawing.
+    void poseCombatParticles(std::span<rm::Particle> frame) const;
 
     void updateCombatAttachments() {
         std::erase_if(combatEffectState.bursts, [&](const auto& emitter) {

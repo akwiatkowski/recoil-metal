@@ -62,9 +62,25 @@ struct DeathPlume {
 };
 inline constexpr float kPlumeDurationSeconds = 2.0f;
 inline constexpr std::size_t kMaxPlumes = 16;
+/// Ranges in the most recent tick's particle output. They expire before the next
+/// compaction, so smoke already in flight never follows a later turret turn.
+struct CombatAttachment {
+    enum class Kind { Muzzle, Strike, Beam, BeamNodes };
+    Kind kind;
+    std::size_t first;
+    std::size_t count;
+    sim::UnitId owner;
+    sim::UnitId target;
+    std::string weapon;
+    std::uint8_t muzzleIndex;
+    std::array<float,3> from;
+    std::array<float,3> to{};
+};
+
 struct CombatEffectState {
     std::vector<CombatEffectBurst> bursts;
     std::vector<CombatBeam> beams;
+    std::vector<CombatAttachment> attachments;
     std::vector<DeathPlume> plumes;
     std::uint32_t seed = 1;
 };

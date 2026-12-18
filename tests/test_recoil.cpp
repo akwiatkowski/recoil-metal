@@ -47,6 +47,71 @@ namespace {
 
 } // namespace
 
+TEST_CASE("beam and flash use the interpolated hull and turret", "[weapon-visuals][recoil]") {
+    rm::app::UnitScene scene;
+    scene.interpolate = true;
+    rm::unitdef::UnitDef def;
+    def.name = "Tank";
+    auto& gun = def.weapons.emplace_back();
+    gun.label = "Gun";
+    gun.muzzleBone = "Muzzle";
+    scene.models.push_back(gunModel());
+    const auto& model = scene.models.back();
+    gun.visualMuzzleOffset = model.bones[3].globalOffset;
+    const auto type = scene.catalog.add(&def);
+    scene.setTypeTraits(type, rm::data::moveDefFor(def), 1.0f);
+    scene.batches.push_back(rm::UnitBatch{.model=&model,
+        .turretAim=rm::resolveTurretAim(model, rm::TurretAimSpec{
+            .yawBone={.name="Turret"}, .pitchBone={.name="Barrel"}, .muzzleBone={.name="Muzzle"}}),
+        .turretWeapon=0});
+    scene.setBatchForType(type, 0);
+    const auto shooter = scene.store.spawn({.type=type});
+    const auto target = scene.store.spawn({.type=type, .transform={.x=rm::test::fx(40)}});
+    scene.publish(1);
+    scene.store.motion()[shooter.index].turretYaw = rm::sim::kBradQuarterTurn;
+    scene.store.transforms()[shooter.index].x = rm::test::fx(10);
+    scene.store.transforms()[target.index].x = rm::test::fx(60);
+    scene.publish(2);
+    scene.gatherForDrawing(0.5f);
+    REQUIRE(scene.drawnAt(shooter));
+    const auto where = *scene.drawnAt(shooter);
+    const auto& pose = scene.drawScratch[where.batch][where.instance];
+    const auto muzzle = scene.weaponMuzzle(shooter, "Tank:Gun", 0, &pose);
+    REQUIRE(muzzle);
+    // Halfway through a quarter turn, the three-elmo barrel projects equally onto X and Z.
+    const float reach = 3.0f / std::sqrt(2.0f);
+    CHECK((*muzzle)[0] == Approx(5 + reach));
+    CHECK((*muzzle)[2] == Approx(reach));
+
+    auto& visuals = scene.weaponVisuals;
+    visuals.materials.emplace_back().width = 1.0f;
+    visuals.definitions["tank:gun"] = {0};
+    const rm::sim::Event shot{.kind=rm::sim::EventKind::WeaponFired, .unit=shooter,
+        .at2={rm::test::fx(13), rm::test::fx(1), {}}, .visualId="Tank:Gun"};
+    auto beam = shot;
+    beam.kind = rm::sim::EventKind::BeamFired;
+    beam.instigator = target;
+    beam.at[0] = rm::test::fx(60);
+    beam.visualDuration = rm::test::fx(1);
+    std::vector<rm::Particle> particles;
+    rm::emitCombatEffects(particles, std::array{shot, beam}, &visuals, &scene.combatEffectState);
+    REQUIRE_FALSE(particles.empty());
+    auto frame = particles;
+    scene.poseCombatParticles(frame);
+    CHECK(frame.front().origin[0] == Approx((*muzzle)[0]));
+    CHECK(frame.front().origin[2] == Approx((*muzzle)[2]));
+    const auto& strip = frame.back();
+    CHECK(strip.origin[0] == Approx((*muzzle)[0]));
+    CHECK(strip.origin[2] == Approx((*muzzle)[2]));
+    CHECK(strip.origin[0] + strip.length * strip.axis[0] == Approx(50));
+    // The next frame reuses the same tick without dragging the old particles.
+    scene.gatherForDrawing(1.0f);
+    frame = particles;
+    scene.poseCombatParticles(frame);
+    CHECK(frame.front().origin[0] == Approx(13));
+    CHECK(frame.back().origin[0] + frame.back().length * frame.back().axis[0] == Approx(60));
+}
+
 TEST_CASE("a recoil rig marks only the rack subtree", "[recoil]") {
     const std::vector<std::uint32_t> flags = rm::resolveRecoilFlags(gunModel(), "Rack");
     REQUIRE(flags.size() == 6);

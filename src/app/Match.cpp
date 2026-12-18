@@ -2336,6 +2336,58 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     return report;
 }
 
+void UnitScene::poseCombatParticles(std::span<rm::Particle> frame) const {
+    using Kind = rm::CombatAttachment::Kind;
+    for (const auto& binding : combatEffectState.attachments) {
+        auto from = binding.from;
+        auto to = binding.to;
+        if (binding.kind != Kind::Strike) {
+            if (const auto where = drawnAt(binding.owner)) {
+                const auto& pose = drawScratch[where->batch][where->instance];
+                from = weaponMuzzle(binding.owner, binding.weapon, binding.muzzleIndex, &pose)
+                           .value_or(from);
+            }
+        }
+        if (const auto where = drawnAt(binding.target)) {
+            const auto& position = drawScratch[where->batch][where->instance].position;
+            if (binding.kind == Kind::Strike) from = position;
+            else to = position;
+        }
+
+        auto group = frame.subspan(binding.first, binding.count);
+        if (binding.kind == Kind::Beam) {
+            // Same start + unit axis * length convention as appendWeaponVisual.
+            std::array<float,3> axis{to[0]-from[0], to[1]-from[1], to[2]-from[2]};
+            const float length = std::hypot(axis[0], axis[1], axis[2]);
+            if (length > 0) for (float& component : axis) component /= length;
+            for (auto& strip : group) {
+                strip.origin = from;
+                strip.axis = axis;
+                strip.length = length;
+            }
+        } else if (binding.kind == Kind::BeamNodes) {
+            // The procedural beam has one core and one halo at each sample.
+            constexpr std::size_t perNode = 2;
+            const auto steps = group.size() / perNode - 1;
+            for (std::size_t i = 0; i < group.size(); ++i) {
+                const float t = static_cast<float>(i / perNode) / static_cast<float>(steps);
+                for (std::size_t j = 0; j < from.size(); ++j)
+                    group[i].origin[j] = std::lerp(from[j], to[j], t);
+            }
+        } else {
+            // Keep each particle's authored random displacement from its emitter.
+            for (auto& particle : group) {
+                const bool onWater = particle.material < weaponVisuals.materials.size()
+                                     && weaponVisuals.materials[particle.material].snapToWaterline;
+                for (std::size_t j = 0; j < from.size(); ++j) {
+                    if (onWater && hasWater && j == 1) continue;
+                    particle.origin[j] += from[j] - binding.from[j];
+                }
+            }
+        }
+    }
+}
+
 void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passability,
            const MarchOptions& options, std::span<const rm::AmbientEmitter> ambient,
            std::vector<rm::Particle>& dust, const rm::vfs::Vfs& content,
@@ -2621,6 +2673,8 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
     // make the screenshot depend on where the pre-run happened to stop.
     scene.publish(0);
     scene.gatherForDrawing(1.0f);
+    scene.poseCombatParticles(dust);
+    scene.combatEffectState.attachments.clear();
 
     // --- The sanity report ---------------------------------------------------
     //

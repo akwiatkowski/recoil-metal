@@ -66,6 +66,8 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
     const std::array<float,3>* eye, const float* waterLevelElmos) {
     CombatEffectState immediate;
     if (visuals && !state) state = &immediate;
+    if (state) state->attachments.clear();
+    using Kind = CombatAttachment::Kind;
     const auto burst = [&](const std::string& key, std::array<float,3> position,
                            std::array<float,3> direction, sim::UnitId owner = {},
                            const std::string& weapon = "", std::uint8_t muzzleIndex = 0,
@@ -122,6 +124,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 at = atOf(event);
                 at[1] += sim::fxToFloat(sim::kMuzzleHeight);
             }
+            const auto firstFlash = into.size();
             const float flashSize = cls == ShotClass::Artillery ? kGunFlashSize
                                     : cls == ShotClass::Missile ? kMissileFlashSize
                                                               : kFlashSize;
@@ -145,6 +148,10 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 .colour = {0.5f, 0.36f, 0.15f, 0.0f},
                 .size = flashSize * 2.4f,
             });
+            if (state && event.unit.generation != 0) {
+                state->attachments.push_back({Kind::Muzzle, firstFlash, into.size() - firstFlash,
+                    event.unit, {}, event.visualId, event.visualMuzzleIndex, at});
+            }
             // The recoil smoke: premultiplied grey drifting BACK along the bore, the
             // direction the shot did not go. A missile's backblast is bigger and
             // slower to clear; a rifle's is a wisp; artillery rolls.
@@ -212,6 +219,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 const float dz = to[2] - from[2];
                 const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
                 const int steps = std::max(2, static_cast<int>(length / kBeamSpacingElmos));
+                const auto firstNode = into.size();
                 for (int i = 0; i <= steps; ++i) {
                     const float t = static_cast<float>(i) / static_cast<float>(steps);
                     const std::array<float, 3> node{from[0] + dx * t, from[1] + dy * t,
@@ -236,6 +244,10 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                         .colour = {0.18f, 0.25f, 0.33f, 0.0f},
                         .size = kBeamSize * 2.5f,
                     });
+                }
+                if (state && event.unit.generation != 0) {
+                    state->attachments.push_back({Kind::BeamNodes, firstNode, into.size() - firstNode,
+                        event.unit, event.instigator, event.visualId, 0, from, to});
                 }
             }
             if (burst(event.visualId + "#FxImpactUnit", to, direction)) break;
@@ -411,6 +423,13 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     particle.acceleration[axis] *= emitter.scale;
                 }
             }
+            if (into.size() != first && emitter.owner.generation != 0
+                && (!emitter.weapon.empty() || emitter.target.generation != 0)) {
+                state->attachments.push_back({
+                    emitter.target.generation != 0 ? Kind::Strike : Kind::Muzzle,
+                    first, into.size() - first, emitter.owner, emitter.target,
+                    emitter.weapon, emitter.muzzleIndex, emitter.position});
+            }
             emitter.age = end;
             emitter.started = true;
         }
@@ -425,6 +444,10 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             appendWeaponVisual(into, *visuals, beam.weapon, beam.from, beam.to, 0.0f, true,
                 beam.age + seconds);
             for (auto i = first; i < into.size(); ++i) into[i].age = beam.age;
+            if (beam.owner.generation != 0 && into.size() != first) {
+                state->attachments.push_back({Kind::Beam, first, into.size() - first,
+                    beam.owner, beam.target, beam.weapon, 0, beam.from, beam.to});
+            }
             beam.age += seconds;
             beam.remaining -= seconds;
         }

@@ -903,6 +903,10 @@ int runWindowed(const Session& session) {
         // The emitter list IS rebuilt each frame, because it is a view of where
         // the units are now.
         std::vector<rm::Particle> particles;
+        // Combat births keep stable indices until the next tick. Age and
+        // compact them there; only the frame copy receives the fractional age.
+        std::vector<rm::Particle> combatParticles;
+        units.combatEffectState.attachments.clear();
         std::vector<rm::DustEmitter> dustEmitters;
         std::vector<rm::sim::Event> visibleEvents;
         std::vector<rm::sim::Projectile> visibleProjectiles;
@@ -2287,7 +2291,8 @@ int runWindowed(const Session& session) {
                 units.updateCombatAttachments();
                 const simd_float3 cameraEye = window.camera().eye();
                 const std::array<float,3> eyeElmos{cameraEye.x, cameraEye.y, cameraEye.z};
-                rm::emitCombatEffects(particles, visibleEvents, &units.weaponVisuals,
+                rm::advanceParticles(combatParticles, gAppTickRate.secondsPerTick());
+                rm::emitCombatEffects(combatParticles, visibleEvents, &units.weaponVisuals,
                     &units.combatEffectState, gAppTickRate.secondsPerTick(),
                     [&units](rm::sim::UnitId id) {
                         if (id.index < units.store.slotCount()
@@ -2435,6 +2440,17 @@ int runWindowed(const Session& session) {
             // accumulate in the list the dust ages through.
             iconScratch.clear();
             appendVisibleParticles(iconScratch, particles, units);
+            const auto firstCombat = iconScratch.size();
+            iconScratch.insert(iconScratch.end(), combatParticles.begin(), combatParticles.end());
+            auto combat = std::span{iconScratch}.subspan(firstCombat);
+            units.poseCombatParticles(combat);
+            const float subTick = clock.alpha() * gAppTickRate.secondsPerTick();
+            for (auto& particle : combat) particle.age += subTick;
+            const auto hidden = std::ranges::remove_if(combat, [&](const rm::Particle& p) {
+                return p.age >= p.lifetime || !units.visibleToViewer(
+                    rm::sim::fxFromFloat(p.origin[0]), rm::sim::fxFromFloat(p.origin[2]));
+            });
+            iconScratch.resize(iconScratch.size() - hidden.size());
             // With LAST pack's refs: the types the strategic layer draws keep their squares
             // out of the particle list. One frame after a fresh type appears, both tables
             // agree; in between it shows the square, which is the fallback anyway.
