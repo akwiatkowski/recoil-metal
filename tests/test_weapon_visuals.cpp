@@ -1202,3 +1202,200 @@ TEST_CASE("a fired shot also bursts its authored rack-charge effects", "[weapon-
     CHECK(has(0));
     CHECK(has(1));
 }
+
+namespace {
+struct WeaponEffectAudit {
+    std::size_t weapons = 0, silentFlashes = 0, beams = 0, barrels = 0;
+    std::vector<std::string> missing;
+    std::vector<std::string> misattached;
+};
+
+void auditWeaponEffects(WeaponEffectAudit& audit, const rm::WeaponVisuals& visuals,
+                        const rm::unitdef::UnitDef& def) {
+    if (def.weapons.empty()) return;
+    rm::app::UnitScene scene;
+    const auto type = scene.catalog.add(&def);
+    const auto shooter = scene.store.spawn({.type = type});
+    const auto target = scene.store.spawn({.type = type, .transform = {.x = rm::sim::Fx::fromInt(200)}});
+    std::vector<rm::Particle> particles;
+    for (std::size_t index = 0; index < def.weapons.size(); ++index) {
+        const auto& gun = def.weapons[index];
+        if (gun.dummyWeapon || gun.fireOnDeath || gun.role == rm::unitdef::WeaponRole::Death) continue;
+        ++audit.weapons;
+        const auto key = def.name + ":" + gun.label;
+        const auto flash = key + "#FxMuzzleFlash";
+        if (!visuals.contains(flash)) {
+            audit.missing.push_back(flash + ": unresolved script or materials");
+        } else if (!visuals.scales.contains(rm::foldedVisualKey(flash))) {
+            audit.missing.push_back(flash + ": missing Lua weapon label");
+        } else if (visuals.find(flash).empty()) {
+            ++audit.silentFlashes;
+        }
+        if (gun.beam) {
+            ++audit.beams;
+            if (visuals.find(key).empty()) audit.missing.push_back(key + ": no beam strip");
+        } else if (!gun.projectileId.empty()) {
+            const auto& path = gun.projectileId;
+            if (!visuals.scales.contains(rm::foldedVisualKey(path)))
+                audit.missing.push_back(key + ": unresolved projectile script " + path);
+            if (!visuals.hasMesh(path) && visuals.find(path).empty())
+                audit.missing.push_back(key + ": generic projectile (no mesh or trail) " + path);
+        }
+
+        // A silent gun with no other attached effect has nothing to bind.
+        if (!gun.beam && visuals.contains(flash) && visuals.find(flash).empty()
+            && visuals.find(key + "#FxChargeMuzzleFlash").empty()
+            && visuals.find(key + "#FxChargeEffects").empty()
+            && visuals.find(gun.projectileId).empty()) continue;
+
+        for (int barrel = 0; barrel < (gun.turretDualManipulators ? 2 : 1); ++barrel) {
+            const auto& tip = barrel ? gun.visualMuzzle2Offset : gun.visualMuzzleOffset;
+            const auto& bone = barrel ? gun.turretDualMuzzleBone : gun.muzzleBone;
+            const auto location = key + (barrel ? " secondary" : " primary") + " muzzle '" + bone + "'";
+            if (!tip) {
+                audit.missing.push_back(location + (bone.empty() ? ": not named" : ": bone unresolved"));
+                continue;
+            }
+            ++audit.barrels;
+            // Deliver the previous positions. After movement the bursts must follow
+            // the actual rest tip (zero hull rotation) or the new target, not at/at2.
+            const rm::sim::Event shot{
+                .kind = gun.beam ? rm::sim::EventKind::BeamFired : rm::sim::EventKind::WeaponFired,
+                .unit = shooter, .instigator = target, .at = {rm::sim::Fx::fromInt(100), {}, {}},
+                .at2 = {rm::sim::Fx::fromInt(-50), {}, {}}, .visualId = key,
+                .visualWeaponIndex = static_cast<int>(index),
+                .visualDuration = rm::sim::Fx::fromInt(1),
+                .visualMuzzleIndex = static_cast<std::uint8_t>(barrel)};
+            auto& state = scene.combatEffectState;
+            state.bursts.clear();
+            state.beams.clear();
+            particles.clear();
+            rm::emitCombatEffects(particles, std::span{&shot, 1}, &visuals, &state);
+            scene.updateCombatAttachments();
+            const auto check = [&](const char* effect, const std::array<float, 3>& expected) {
+                for (const auto id : visuals.find(key + effect)) {
+                    const auto& material = visuals.materials[id];
+                    if (material.emitterLifetime == 0) continue; // already retired on the firing tick
+                    const auto match = std::ranges::find_if(state.bursts, [&](const auto& burst) {
+                        return burst.material == id && burst.position == expected;
+                    });
+                    if (match == state.bursts.end())
+                        audit.misattached.push_back(location + " " + effect + ": missing or misplaced " + material.emitter);
+                    else
+                        state.bursts.erase(match); // one material may be shared by multiple lists
+                }
+            };
+            check("#FxMuzzleFlash", *tip);
+            check("#FxChargeMuzzleFlash", *tip);
+            if (gun.beam) {
+                constexpr std::array<float, 3> strike{200, 0, 0};
+                check("#FxBeamStartPoint", *tip);
+                check("#FxBeamEndPoint", strike);
+                if (!visuals.find(key).empty() && (state.beams.size() != 1
+                    || state.beams.front().from != *tip || state.beams.front().to != strike))
+                    audit.misattached.push_back(location + ": beam strip lost an endpoint");
+            } else {
+                check("#FxChargeEffects", *tip);
+            }
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("weapon effect audit separates silent lists, absent labels and bad emitters",
+          "[weapon-visuals][effect-audit]") {
+    const auto root = std::filesystem::temp_directory_path() / "rm_weapon_effect_audit";
+    const auto dir = root / "units/probe";
+    std::filesystem::create_directories(dir);
+    std::filesystem::create_directories(root / "lua");
+    std::ofstream(root / "lua/TerrainTypes.lua") << "TerrainTypes = {}";
+    std::ofstream(dir / "probe_unit.bp") << R"(
+        UnitBlueprint { Physics = { MotionType = 'RULEUMT_Land' },
+          Weapon = { {Label='Silent'}, {Label='Absent'}, {Label='Broken'} } }
+    )";
+    std::ofstream(dir / "probe_script.lua") << R"(
+        TypeClass = Class() { Weapons = {
+          Silent = Class() { FxMuzzleFlash = {} },
+          Broken = Class() { FxMuzzleFlash = {'/lost.bp', '/broken.bp'} }
+        } }
+    )";
+    std::ofstream(root / "broken.bp") << "EmitterBlueprint { Texture = '/lost.dds' }";
+    rm::vfs::Vfs content;
+    content.mountDirectory(root);
+    const auto visuals = rm::loadWeaponVisuals(content);
+    std::filesystem::remove_all(root);
+    REQUIRE(visuals.contains("probe:Silent#FxMuzzleFlash"));
+    CHECK(visuals.contains("probe:Absent#FxMuzzleFlash")); // still suppresses the generic flash
+    CHECK_FALSE(visuals.contains("probe:Broken#FxMuzzleFlash"));
+    REQUIRE(visuals.unavailable.size() == 2);
+    CHECK(visuals.unavailable[0].ends_with(":Broken#FxMuzzleFlash: /lost.bp: missing emitter"));
+    CHECK(visuals.unavailable[1].ends_with(":Broken#FxMuzzleFlash: /broken.bp: missing/unsupported texture /lost.dds"));
+
+    rm::unitdef::UnitDef def;
+    def.name = "probe";
+    for (const auto* label : {"Silent", "Absent", "Broken"}) def.weapons.emplace_back().label = label;
+    WeaponEffectAudit audit;
+    auditWeaponEffects(audit, visuals, def);
+    CHECK(audit.silentFlashes == 1);
+    REQUIRE(audit.missing.size() == 3);
+    CHECK(audit.missing[0].contains("Absent#FxMuzzleFlash: missing Lua weapon label"));
+    CHECK(audit.missing[1].contains("Broken#FxMuzzleFlash: unresolved"));
+    CHECK(audit.missing[2].contains("Broken primary muzzle '': not named"));
+}
+
+TEST_CASE("weapon effect audit detects a missing second tip and distinguishes shared labels",
+          "[weapon-visuals][effect-audit]") {
+    rm::unitdef::UnitDef def;
+    def.name = "Twin";
+    auto& left = def.weapons.emplace_back();
+    left.label = "Gun";
+    left.visualMuzzleOffset = std::array<float, 3>{-2, 0, 5};
+    left.turretDualManipulators = true;
+    left.turretDualMuzzleBone = "MissingTip";
+    auto& right = def.weapons.emplace_back();
+    right.label = "Gun"; // Same script class, different physical muzzle.
+    right.muzzleBone = "RightTip";
+    right.visualMuzzleOffset = std::array<float, 3>{2, 0, 5};
+    rm::WeaponVisuals visuals;
+    visuals.materials.emplace_back().emitter = "/flash.bp";
+    visuals.definitions["twin:gun#fxmuzzleflash"] = {0};
+    visuals.scales["twin:gun#fxmuzzleflash"] = 1;
+    WeaponEffectAudit audit;
+    auditWeaponEffects(audit, visuals, def);
+    REQUIRE(audit.missing.size() == 1);
+    CHECK(audit.missing.front().contains("Twin:Gun secondary muzzle 'MissingTip'"));
+    CHECK(audit.barrels == 2);
+    CHECK(audit.misattached.empty());
+}
+
+TEST_CASE("audit weapon effects across mounted units", "[.][corpus][weapon-visuals][effect-audit]") {
+    rm::vfs::Vfs content;
+    mountRetailWeaponArchives(content);
+    rm::app::UnitScene projectiles;
+    projectiles.weaponVisuals = rm::loadWeaponVisuals(content);
+    rm::app::loadProjectileMeshes(projectiles, content);
+    const auto& visuals = projectiles.weaponVisuals;
+    const auto paths = content.list("/units", "_unit.bp");
+    WeaponEffectAudit audit;
+    for (const auto& path : paths) {
+        auto unit = rm::app::resolveUnitFromContent(path, content);
+        if (!unit) {
+            audit.missing.push_back(path + ": cannot resolve blueprint or mesh");
+            continue;
+        }
+        rm::app::resolveMuzzleBones(unit->def, unit->model);
+        auditWeaponEffects(audit, visuals, unit->def);
+    }
+    for (const auto& error : visuals.unavailable) std::fprintf(stderr, "effect load: %s\n", error.c_str());
+    for (const auto& error : audit.missing) std::fprintf(stderr, "effect gap: %s\n", error.c_str());
+    for (const auto& error : audit.misattached) std::fprintf(stderr, "effect binding: %s\n", error.c_str());
+    std::fprintf(stderr, "effect audit: %zu units, %zu weapons (%zu beams), %zu silent flashes, "
+                 "%zu barrels probed, %zu load errors, %zu gaps, %zu binding errors\n",
+                 paths.size(), audit.weapons, audit.beams, audit.silentFlashes, audit.barrels,
+                 visuals.unavailable.size(), audit.missing.size(), audit.misattached.size());
+    CHECK(paths.size() >= 568);
+    CHECK(audit.beams > 0);
+    CHECK(audit.barrels > 0);
+    CHECK_FALSE(visuals.materials.empty());
+    CHECK(audit.misattached.empty());
+}

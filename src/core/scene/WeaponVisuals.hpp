@@ -89,6 +89,8 @@ struct TerrainImpactSpec {
 struct WeaponVisuals {
     std::vector<WeaponMaterial> materials;
     std::map<std::string, std::vector<std::uint32_t>, std::less<>> definitions;
+    /// Lua queries with a resolved class, including empty lists. Missing weapon labels
+    /// suppress the generic flash too, but have no entry here (scale() still returns 1).
     std::map<std::string, float, std::less<>> scales;
     /// Keyed by projectile blueprint path; `definitions` also holds
     /// "terrain:<kind>:<TypeCode>" emitter lists from TerrainTypes.lua.

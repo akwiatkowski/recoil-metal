@@ -10,7 +10,6 @@ extern "C" {
 }
 #include <memory>
 #include <set>
-#include <cctype>
 
 namespace rm {
 namespace {
@@ -109,7 +108,10 @@ function visualEmitters(path, label, effect)
     end
     if label then
         local weapon = class.Weapons and class.Weapons[label]
-        local beam = weapon and weapon.BeamType
+        -- Preserve the empty list (no generic flash), but distinguish a
+        -- missing class from a real weapon with an empty effect list.
+        if not weapon then return out, nil end
+        local beam = weapon.BeamType
         if effect then
             -- Both charge lists belong to the weapon, even when it fires a beam.
             local source = (effect == 'FxMuzzleFlash' or effect == 'FxChargeMuzzleFlash'
@@ -178,6 +180,7 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
             lua_pop(lua,2); return;
         }
         std::vector<std::string> emitters;
+        const bool resolved = !lua_isnil(lua, -1);
         const float scale = static_cast<float>(lua_tonumber(lua,-1));
         lua_pop(lua,1);
         const auto size = lua_rawlen(lua,-1);
@@ -188,9 +191,8 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
         }
         lua_pop(lua,1);
         loadWeaponMaterials(result, content, key, emitters);
-        auto normalized = key;
-        for (auto& c : normalized) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        result.scales[normalized] = scale;
+        const auto normalized = foldedVisualKey(key);
+        if (resolved) result.scales[normalized] = scale;
         // An explicitly empty Lua effect list means no flash, not a generic replacement.
         if (effect && emitters.empty()) result.definitions.try_emplace(normalized);
     };

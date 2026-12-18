@@ -94,21 +94,24 @@ void loadWeaponMaterials(WeaponVisuals& result, const vfs::Vfs& content,
             result.definitions[folded(key)].push_back(static_cast<std::uint32_t>(cached-result.materials.begin()));
             continue;
         }
+        const auto unavailable = [&](const std::string& reason) {
+            result.unavailable.push_back(std::string(key) + ": " + path + ": " + reason);
+        };
         const auto bytes = content.read(path);
-        if (!bytes) { result.unavailable.push_back(path + ": missing emitter"); continue; }
+        if (!bytes) { unavailable("missing emitter"); continue; }
         const auto table = lua::parseTable({reinterpret_cast<const char*>(bytes->data()), bytes->size()});
-        if (!table) { result.unavailable.push_back(path + ": unsupported emitter data"); continue; }
+        if (!table) { unavailable("unsupported emitter data"); continue; }
         const auto texturePath = table->stringAt("TextureName").value_or(
             table->stringAt("RepeatTexture").value_or(table->stringAt("Texture").value_or("")));
         auto texture = readTexture(content, texturePath);
-        if (!texture) { result.unavailable.push_back(path + ": missing/unsupported texture " + std::string(texturePath)); continue; }
+        if (!texture) { unavailable("missing/unsupported texture " + std::string(texturePath)); continue; }
         WeaponMaterial material;
         material.emitter = path;
         material.texture = std::move(*texture);
         const auto mode = static_cast<int>(table->numberAt("Blendmode").value_or(
             table->numberAt("BlendMode").value_or(0)));
         if (mode < 0 || mode > 5) {
-            result.unavailable.push_back(path + ": unknown blend mode"); continue;
+            unavailable("unknown blend mode"); continue;
         }
         material.blend = static_cast<EffectBlend>(mode);
         material.emitRate = readCurve(*table, "EmitRateCurve");
@@ -166,7 +169,7 @@ void loadWeaponMaterials(WeaponVisuals& result, const vfs::Vfs& content,
         material.sortOrder = static_cast<float>(table->numberAt("SortOrder").value_or(0));
         if (const auto rampPath = table->stringAt("RampTexture")) {
             auto ramp = readTexture(content, *rampPath);
-            if (!ramp) { result.unavailable.push_back(path + ": missing/unsupported ramp " + std::string(*rampPath)); continue; }
+            if (!ramp) { unavailable("missing/unsupported ramp " + std::string(*rampPath)); continue; }
             material.ramp = std::move(*ramp);
         }
         const bool beam = table->find("Thickness") != nullptr;
@@ -196,7 +199,7 @@ void loadWeaponMaterials(WeaponVisuals& result, const vfs::Vfs& content,
         material.width *= 2; // Retail BeamVS/TrailVS offsets extend on both sides of the centre.
         material.length = 8.0f * static_cast<float>(table->numberAt("TrailLength").value_or(table->numberAt("Length").value_or(0)));
         if (material.width < 0 || !std::isfinite(material.width) || !std::isfinite(material.length)) {
-            result.unavailable.push_back(path + ": invalid dimensions"); continue;
+            unavailable("invalid dimensions"); continue;
         }
         result.definitions[folded(key)].push_back(static_cast<std::uint32_t>(result.materials.size()));
         result.materials.push_back(std::move(material));
