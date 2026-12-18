@@ -4,7 +4,8 @@
 #include "core/sim/Skirmish.hpp"
 #include "core/sim/UnitStore.hpp"
 
-#include <span>
+#include <array>
+#include <cstddef>
 
 namespace rm::sim {
 
@@ -41,6 +42,15 @@ namespace rm::sim {
 // identical; a hash that compared them with a tolerance would hide precisely the drift it
 // exists to find.
 
+/// Independent streams, not cumulative checkpoints: a changed order must not
+/// make every subsystem hashed after it look different.
+enum class HashSubsystem : std::size_t {
+    Random, Units, Commands, Movement, Combat, Attachments, Armies, Pathing,
+    Economy, Intel, Projectiles, Construction, Capture, Silos, Stats, Features,
+    Victory, Effects, Terrain, Callbacks, Count
+};
+using SubsystemHashes = std::array<StateHash, static_cast<std::size_t>(HashSubsystem::Count)>;
+
 /// Hashes the whole match: every unit's position, motion and health, every army, economy,
 /// projectile and construction.
 ///
@@ -55,6 +65,8 @@ namespace rm::sim {
 /// separately because the generation cannot express it — death is a tombstone that leaves
 /// both the arrays and the generation mirror alone (`UnitStore::kill`), so a unit killed at
 /// full health would otherwise be invisible here.
-[[nodiscard]] StateHash hashMatch(const UnitStore& store, const Match& match);
+/// If requested, also fills the per-subsystem hashes from the same field stream.
+[[nodiscard]] StateHash hashMatch(const UnitStore& store, const Match& match,
+                                  SubsystemHashes* subsystems = nullptr);
 
 } // namespace rm::sim

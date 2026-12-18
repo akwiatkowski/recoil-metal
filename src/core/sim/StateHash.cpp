@@ -7,6 +7,7 @@
 #include <map>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 namespace rm::sim {
 namespace {
@@ -29,6 +30,19 @@ void feed(StateHash& h, std::uint64_t value) noexcept {
     }
 }
 
+// The ordinary instantiation still feeds a single StateHash. Only diagnostic
+// runs pay for the second FNV stream, even inside the large intel grid loops.
+struct DiagnosticHash {
+    StateHash total;
+    SubsystemHashes& subsystems;
+    HashSubsystem current = HashSubsystem::Random;
+};
+
+void feed(DiagnosticHash& h, std::uint64_t value) noexcept {
+    feed(h.total, value);
+    feed(h.subsystems[static_cast<std::size_t>(h.current)], value);
+}
+
 // `feed(StateHash&, float)` USED TO BE HERE, and its absence is the result rather than a
 // tidy-up (PLAN2.md §7 P10.0).
 //
@@ -42,24 +56,24 @@ void feed(StateHash& h, std::uint64_t value) noexcept {
 // That is a stronger guarantee than the grep in `check_no_sim_floats.sh` gives, and it is worth
 // keeping. If you are here because you need to hash a float: do not. Convert at the boundary.
 
-void feed(StateHash& h, int value) noexcept {
+void feed(auto& h, int value) noexcept {
     feed(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(value)));
 }
 
-void feed(StateHash& h, std::size_t value) noexcept {
+void feed(auto& h, std::size_t value) noexcept {
     feed(h, static_cast<std::uint64_t>(value));
 }
 
-void feed(StateHash& h, bool value) noexcept { feed(h, value ? 1ULL : 0ULL); }
+void feed(auto& h, bool value) noexcept { feed(h, value ? 1ULL : 0ULL); }
 
-void feedBytes(StateHash& h, std::span<const std::uint8_t> bytes) noexcept {
+void feedBytes(auto& h, std::span<const std::uint8_t> bytes) noexcept {
     feed(h, bytes.size());
     for (const std::uint8_t byte : bytes) {
         feed(h, static_cast<std::uint64_t>(byte));
     }
 }
 
-void feedText(StateHash& h, std::string_view text) noexcept {
+void feedText(auto& h, std::string_view text) noexcept {
     feed(h, text.size());
     for (const char character : text) {
         feed(h, static_cast<std::uint64_t>(static_cast<unsigned char>(character)));
@@ -69,30 +83,30 @@ void feedText(StateHash& h, std::string_view text) noexcept {
 /// Fixed-point values are fed as their RAW INTEGERS, which is the whole point of having them:
 /// there is no bit pattern to normalise and no tolerance to worry about, because two runs that
 /// agree agree exactly.
-void feed(StateHash& h, Fx value) noexcept {
+void feed(auto& h, Fx value) noexcept {
     feed(h, static_cast<std::uint64_t>(static_cast<std::uint32_t>(value.raw())));
 }
 
-void feed(StateHash& h, Mag value) noexcept {
+void feed(auto& h, Mag value) noexcept {
     feed(h, static_cast<std::uint64_t>(value.raw()));
 }
 
-void feed(StateHash& h, const std::array<Fx, 3>& v) noexcept {
+void feed(auto& h, const std::array<Fx, 3>& v) noexcept {
     feed(h, v[0]);
     feed(h, v[1]);
     feed(h, v[2]);
 }
 
-void feed(StateHash& h, const std::array<Fx, 2>& v) noexcept {
+void feed(auto& h, const std::array<Fx, 2>& v) noexcept {
     feed(h, v[0]);
     feed(h, v[1]);
 }
 
 /// An angle. Fed as its raw 16 bits — there is no wrapping to normalise, because the type
 /// cannot hold an unwrapped angle.
-void feed(StateHash& h, Brad value) noexcept { feed(h, static_cast<std::uint64_t>(value)); }
+void feed(auto& h, Brad value) noexcept { feed(h, static_cast<std::uint64_t>(value)); }
 
-void feed(StateHash& h, const Resources& r) noexcept {
+void feed(auto& h, const Resources& r) noexcept {
     feed(h, r.mass);
     feed(h, r.energy);
 }
@@ -104,7 +118,7 @@ void feed(StateHash& h, const Resources& r) noexcept {
 // built at draw time now (P2.2), so the fields that could have caused a false divergence are
 // not reachable from here at all. That paragraph in the header is history rather than a
 // caveat, which is the outcome it predicted.
-void feedTransform(StateHash& h, const Transform& unit) noexcept {
+void feedTransform(auto& h, const Transform& unit) noexcept {
     feed(h, unit.x);
     feed(h, unit.y);
     feed(h, unit.z);
@@ -113,7 +127,7 @@ void feedTransform(StateHash& h, const Transform& unit) noexcept {
     feed(h, unit.roll);
 }
 
-void feedMotion(StateHash& h, const MoveState& motion) noexcept {
+void feedMotion(auto& h, const MoveState& motion) noexcept {
     feed(h, motion.armyIndex);
     feed(h, motion.destinationX);
     feed(h, motion.destinationZ);
@@ -211,7 +225,7 @@ void feedMotion(StateHash& h, const MoveState& motion) noexcept {
     }
 }
 
-void feedHealth(StateHash& h, const Health& health) noexcept {
+void feedHealth(auto& h, const Health& health) noexcept {
     feed(h, health.current);
     feed(h, health.maximum);
     // Preserve every historical unshielded hash while covering all new execution state.
@@ -287,7 +301,7 @@ void feedHealth(StateHash& h, const Health& health) noexcept {
     }
 }
 
-void feedSharedCommand(StateHash& h, const SharedCommand& command) noexcept {
+void feedSharedCommand(auto& h, const SharedCommand& command) noexcept {
     feed(h, static_cast<std::uint64_t>(command.id));
     feed(h, static_cast<std::uint8_t>(command.kind));
     feed(h, static_cast<std::size_t>(command.buildType));
@@ -312,7 +326,7 @@ void feedSharedCommand(StateHash& h, const SharedCommand& command) noexcept {
 }
 
 /// Shared command intent, exactly once per deterministic ID rather than once per queue owner.
-void feedSharedCommands(StateHash& h, std::span<const CommandQueue> queues) {
+void feedSharedCommands(auto& h, std::span<const CommandQueue> queues) {
     std::map<CommandId, const SharedCommand*> shared;
     for (const CommandQueue& queue : queues) {
         for (const QueuedCommand& entry : queue.entries()) {
@@ -347,7 +361,7 @@ void feedSharedCommands(StateHash& h, std::span<const CommandQueue> queues) {
 /// state: "the scripted opponent's order and a synthetic click produce identical hashes" is
 /// only true if the hash is blind to which of them issued it. The `CommandLog` keeps both, and
 /// that is where provenance belongs.
-void feedOrders(StateHash& h, const CommandQueue& orders) noexcept {
+void feedOrders(auto& h, const CommandQueue& orders) noexcept {
     feed(h, orders.size());
     const QueuedCommand* active = orders.activeEntry();
     feed(h, static_cast<std::uint8_t>(active != nullptr));
@@ -406,7 +420,7 @@ void feedOrders(StateHash& h, const CommandQueue& orders) noexcept {
     }
 }
 
-void feedPathRequest(StateHash& h, const PathRequest& request) noexcept {
+void feedPathRequest(auto& h, const PathRequest& request) noexcept {
     feed(h, static_cast<std::size_t>(request.unit.index));
     feed(h, static_cast<std::size_t>(request.unit.generation));
     feed(h, static_cast<std::uint64_t>(request.command));
@@ -417,7 +431,7 @@ void feedPathRequest(StateHash& h, const PathRequest& request) noexcept {
     feed(h, request.targetZ);
 }
 
-void feedFlowField(StateHash& h, const FlowField& field) noexcept {
+void feedFlowField(auto& h, const FlowField& field) noexcept {
     feed(h, field.goalX());
     feed(h, field.goalZ());
     feed(h, field.costs().size());
@@ -443,7 +457,7 @@ void feedFlowField(StateHash& h, const FlowField& field) noexcept {
     }
 }
 
-void feedActiveField(StateHash& h, const PathService::ActiveField& active) noexcept {
+void feedActiveField(auto& h, const PathService::ActiveField& active) noexcept {
     feed(h, active.gridFingerprint);
     feed(h, active.goalX);
     feed(h, active.goalZ);
@@ -451,7 +465,7 @@ void feedActiveField(StateHash& h, const PathService::ActiveField& active) noexc
     feedFlowField(h, *active.field);
 }
 
-void feedPathService(StateHash& h, const PathService& service) noexcept {
+void feedPathService(auto& h, const PathService& service) noexcept {
     const auto& admissions = service.admissions();
     const auto& pending = service.pending();
     const auto& activeRequests = service.activeRequests();
@@ -485,10 +499,13 @@ void feedPathService(StateHash& h, const PathService& service) noexcept {
     }
 }
 
-} // namespace
+void feedMatch(auto& h, const UnitStore& store, const Match& match) {
+    const auto section = [&](HashSubsystem subsystem) {
+        if constexpr (std::is_same_v<decltype(h), DiagnosticHash&>) {
+            h.current = subsystem;
+        }
+    };
 
-StateHash hashMatch(const UnitStore& store, const Match& match) {
-    StateHash h = kOffsetBasis;
     // MT19937's next state_size outputs determine its future sequence. Hash a copy
     // to include both state and cursor without locale-dependent text serialization.
     auto random = match.random.snapshot();
@@ -498,9 +515,11 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
 
     // Slot count first, so a store that grew differs even if the new slot is empty — a spawn
     // that produced nothing is still a different match.
+    section(HashSubsystem::Units);
     feed(h, store.slotCount());
     // The next accepted command consumes this value. It is match state even while no live
     // command currently exposes it, and clearing or recycling a queue must not rewind it.
+    section(HashSubsystem::Commands);
     feed(h, static_cast<std::uint64_t>(store.nextCommandSerial()));
     for (std::uint16_t source = 0; source < kInvalidCommandSource; ++source) {
         feed(h, static_cast<std::uint64_t>(
@@ -514,10 +533,14 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     feedSharedCommands(h, orders);
 
     for (UnitIndex slot = 0; slot < store.slotCount(); ++slot) {
+        section(HashSubsystem::Movement);
         feedTransform(h, transforms[slot]);
         feedMotion(h, motion[slot]);
+        section(HashSubsystem::Combat);
         feedHealth(h, healths[slot]);
+        section(HashSubsystem::Commands);
         feedOrders(h, orders[slot]);
+        section(HashSubsystem::Units);
         if (!store.enhancements()[slot].empty()) {
             feedText(h, "installed-enhancements");
             feed(h, store.enhancements()[slot].size());
@@ -663,6 +686,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         feed(h, store.slotAlive(slot));
     }
 
+    section(HashSubsystem::Attachments);
     bool hasAttachments = false;
     for (UnitIndex slot = 0; slot < store.slotCount(); ++slot) {
         hasAttachments = hasAttachments || store.parentOf(store.idAt(slot)).has_value();
@@ -699,6 +723,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
 
     // The armies. There is no `colour` to skip any more (§7 P6.3): a palette entry
     // is not a fact about the match.
+    section(HashSubsystem::Armies);
     feed(h, match.armies.size());
     for (const Army& army : match.armies) {
         feed(h, army.index);
@@ -772,8 +797,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
     }
 
-
-
+    section(HashSubsystem::Pathing);
     if (match.pathService != nullptr) {
         // Preserve the pre-service byte stream for compatibility seams that do not own one.
         // A present service is authoritative execution state and therefore marks and extends it.
@@ -781,6 +805,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         feedPathService(h, *match.pathService);
     }
 
+    section(HashSubsystem::Economy);
     feed(h, match.economies.size());
     for (const Economy& economy : match.economies) {
         feed(h, economy.stored);
@@ -814,6 +839,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     //
     // Both styles feed the same field, so switching `VisionStyle` invalidates a recorded
     // hash log. That is correct: it is a different match.
+    section(HashSubsystem::Intel);
     feed(h, match.intel != nullptr);
     if (match.intel != nullptr) {
         feed(h, static_cast<int>(match.intel->style()));
@@ -930,6 +956,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // Shots in flight. Nullable because a decorative crowd has no projectile list, and
     // "no list" has to hash differently from "an empty list" — the first is a scene with no
     // combat, the second a match between two ticks of it.
+    section(HashSubsystem::Projectiles);
     feed(h, match.projectiles != nullptr);
     if (match.projectiles != nullptr) {
         feed(h, match.projectiles->size());
@@ -1054,6 +1081,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
     }
 
+    section(HashSubsystem::Construction);
     feed(h, match.building != nullptr);
     if (match.building != nullptr) {
         feed(h, match.building->size());
@@ -1086,6 +1114,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
     }
 
+    section(HashSubsystem::Capture);
     feed(h, match.captures != nullptr);
     if (match.captures != nullptr) {
         feed(h, match.captures->size());
@@ -1105,6 +1134,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
     }
 
+    section(HashSubsystem::Silos);
     feed(h, match.siloAmmo != nullptr);
     if (match.siloAmmo != nullptr) {
         feed(h, match.siloAmmo->size());
@@ -1140,6 +1170,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // that was never ordered to die — the same save-covers-it-but-hash-ignored
     // shape as the fog/explored and ferry-phase gaps. Empty-or-null feeds
     // nothing, keeping the pre-countdown stream.
+    section(HashSubsystem::Combat);
     if (match.selfDestructs != nullptr && !match.selfDestructs->empty()) {
         feedText(h, "self-destructs");
         feed(h, match.selfDestructs->size());
@@ -1154,6 +1185,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // hashes apart from one that recorded nothing — the same
     // save-covers-it-but-hash-ignored shape as the self-destruct gap above.
     // Empty-or-null feeds nothing, keeping the pre-stats stream.
+    section(HashSubsystem::Stats);
     if (match.armyStats != nullptr && !match.armyStats->empty()) {
         feedText(h, "army-stats");
         feed(h, match.armyStats->size());
@@ -1185,6 +1217,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
 
 
     // Empty enhancement storage preserves hashes of matches without upgrade tasks.
+    section(HashSubsystem::Construction);
     if (match.enhancements != nullptr && !match.enhancements->empty()) {
         feedText(h, "enhancement-work");
         feed(h, match.enhancements->size());
@@ -1204,6 +1237,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
 
     // Redirector state, same presence-then-contents shape as silo ammo: a match with no
     // redirectors folds one flag, so scenes without them keep their existing digest.
+    section(HashSubsystem::Projectiles);
     feed(h, match.redirects != nullptr);
     if (match.redirects != nullptr) {
         feed(h, match.redirects->size());
@@ -1223,6 +1257,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // half-drained wreck must hash apart on the tick they diverged, not when the mass gets
     // spent. Slot liveness and generation for the same reason the units feed them: a
     // reclaimed-and-replaced slot is a different occupant.
+    section(HashSubsystem::Features);
     feed(h, match.features != nullptr);
     if (match.features != nullptr) {
         feed(h, match.features->size());
@@ -1256,16 +1291,19 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
     }
 
+    section(HashSubsystem::Victory);
     feed(h, match.commandersEver.size());
     for (const int ever : match.commandersEver) {
         feed(h, ever);
     }
     // The selected C-210 predicate changes which future poll defeats an army.
     feed(h, static_cast<std::uint8_t>(match.victoryMode));
+    section(HashSubsystem::Economy);
     feed(h, match.baseStorage);
     // The playable rectangle changes which units automatic orders may acquire. It is immutable
     // configuration, but therefore still authoritative: two runs with different bounds are
     // different matches before the first candidate is considered.
+    section(HashSubsystem::Terrain);
     feed(h, match.playableRect.has_value());
     if (match.playableRect) {
         feed(h, match.playableRect->minX);
@@ -1273,6 +1311,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         feed(h, match.playableRect->minZ);
         feed(h, match.playableRect->maxZ);
     }
+    section(HashSubsystem::Victory);
     feed(h, match.over);
     // A pending result changes which future tick emits GameOver, so it is as authoritative as
     // the terminal flag itself. The empty optional distinguishes a draw from a named alliance.
@@ -1317,6 +1356,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // now. Only NONZERO entries feed — the vector is lazily sized to slotCount,
     // so an all-zero table and an empty one are the same state, and a restored
     // match must hash identically before its first recompute.
+    section(HashSubsystem::Economy);
     if (match.productionOverrides != nullptr) {
         std::size_t live = 0;
         for (const Resources& value : *match.productionOverrides) {
@@ -1339,6 +1379,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // what the next beat emits and for whom, so two matches differing only in
     // live effects must hash apart. Present-only like `pathService` — a scene
     // with no pool feeds nothing, keeping the pre-effects stream.
+    section(HashSubsystem::Effects);
     if (match.effects != nullptr) {
         feed(h, true);
         feed(h, match.effects->size());
@@ -1357,6 +1398,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // tarmac stamp changes what pathing and placement answer, so two matches
     // differing only in the journal must hash apart. Present-only like
     // `effects` — a scene with no type grid feeds nothing.
+    section(HashSubsystem::Terrain);
     if (match.terrainTypes != nullptr) {
         feed(h, true);
         const auto& journal = match.terrainTypes->journal();
@@ -1379,6 +1421,7 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
     // `endGamePending` — a match that never touched the channel hashes exactly
     // as before (retail source: `SimDiplomacy.lua` offers, `SimPing.lua`
     // `PingMarkers`/`PingLocked`).
+    section(HashSubsystem::Callbacks);
     if (match.simCallbacks != nullptr
         && (!match.simCallbacks->diplomacyOffers.empty()
             || !match.simCallbacks->diplomacyIgnored.empty()
@@ -1408,7 +1451,19 @@ StateHash hashMatch(const UnitStore& store, const Match& match) {
         }
         feed(h, static_cast<std::uint64_t>(match.simCallbacks->pingLockedUntil));
     }
+}
 
+} // namespace
+
+StateHash hashMatch(const UnitStore& store, const Match& match, SubsystemHashes* subsystems) {
+    if (subsystems != nullptr) {
+        subsystems->fill(kOffsetBasis);
+        DiagnosticHash h{kOffsetBasis, *subsystems};
+        feedMatch(h, store, match);
+        return h.total;
+    }
+    StateHash h = kOffsetBasis;
+    feedMatch(h, store, match);
     return h;
 }
 

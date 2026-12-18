@@ -1,7 +1,8 @@
 #include "core/sim/Replay.hpp"
 
 #include <algorithm>
-#include <cstdio>
+#include <array>
+#include <charconv>
 #include <fstream>
 #include <sstream>
 
@@ -11,6 +12,35 @@ namespace {
 // The first line of every log. Present so that pointing the checker at the wrong file says
 // "not a replay" instead of reporting a divergence on tick zero.
 constexpr const char* kMagic = "recoil-metal hash log";
+
+constexpr std::array kSubsystemNames{
+    "random", "units", "commands", "movement", "combat", "attachments", "armies", "pathing",
+    "economy", "intel", "projectiles", "construction", "capture", "silos", "stats", "features",
+    "victory", "effects", "terrain", "callbacks"
+};
+static_assert(kSubsystemNames.size() == static_cast<std::size_t>(HashSubsystem::Count));
+
+std::string subsystemHeader() {
+    // Version the partition separately from the whole-match fingerprint.
+    std::string line = "subsystems-v1";
+    for (const char* name : kSubsystemNames) {
+        line += ' ';
+        line += name;
+    }
+    return line;
+}
+
+bool readDiagnosticRow(const std::string& line, StateHash& total, SubsystemHashes& subsystems) {
+    const char* const end = line.data() + line.size();
+    auto parsed = std::from_chars(line.data(), end, total, 16);
+    for (StateHash& hash : subsystems) {
+        if (parsed.ec != std::errc{} || parsed.ptr == end || *parsed.ptr != ' ') {
+            return false;
+        }
+        parsed = std::from_chars(parsed.ptr + 1, end, hash, 16);
+    }
+    return parsed.ec == std::errc{} && parsed.ptr == end;
+}
 
 } // namespace
 
@@ -67,18 +97,40 @@ Divergence compareHeaders(const ReplayHeader& recorded, const ReplayHeader& repl
 }
 
 Divergence compareHashes(std::span<const StateHash> recorded,
-                         std::span<const StateHash> replayed) {
+                         std::span<const StateHash> replayed,
+                         std::span<const SubsystemHashes> recordedSubsystems,
+                         std::span<const SubsystemHashes> replayedSubsystems) {
     Divergence d;
+    if ((!recordedSubsystems.empty() && recordedSubsystems.size() != recorded.size())
+        || (!replayedSubsystems.empty() && replayedSubsystems.size() != replayed.size())) {
+        d.incomparable = true;
+        d.why = "subsystem hashes do not cover every tick";
+        return d;
+    }
+    const bool detailed = !recordedSubsystems.empty() && !replayedSubsystems.empty();
     const std::size_t common = std::min(recorded.size(), replayed.size());
 
     for (std::size_t i = 0; i < common; ++i) {
-        if (recorded[i] != replayed[i]) {
-            d.diverged = true;
-            d.tick = static_cast<TickIndex>(i);
-            d.recorded = recorded[i];
-            d.replayed = replayed[i];
-            return d;
+        if (recorded[i] == replayed[i]
+            && (!detailed || recordedSubsystems[i] == replayedSubsystems[i])) {
+            continue;
         }
+        d.diverged = true;
+        d.tick = static_cast<TickIndex>(i);
+        d.recorded = recorded[i];
+        d.replayed = replayed[i];
+        if (detailed) {
+            for (std::size_t j = 0; j < kSubsystemNames.size(); ++j) {
+                if (recordedSubsystems[i][j] != replayedSubsystems[i][j]) {
+                    d.subsystems.push_back({kSubsystemNames[j], recordedSubsystems[i][j],
+                                            replayedSubsystems[i][j]});
+                }
+            }
+            if (d.subsystems.empty()) {
+                d.why = "whole-match hashes differ but all subsystem hashes agree";
+            }
+        }
+        return d;
     }
 
     if (recorded.size() != replayed.size()) {
@@ -96,7 +148,12 @@ Divergence compareHashes(std::span<const StateHash> recorded,
 
 std::expected<void, ReplayError> writeHashLog(const std::string& path,
                                               const ReplayHeader& header,
-                                              std::span<const StateHash> hashes) {
+                                              std::span<const StateHash> hashes,
+                                              std::span<const SubsystemHashes> subsystems) {
+    if (!subsystems.empty() && subsystems.size() != hashes.size()) {
+        return std::unexpected(ReplayError{ReplayError::Code::Truncated,
+                                          path + ": subsystem hashes do not cover every tick"});
+    }
     std::ofstream out{path, std::ios::trunc};
     if (!out) {
         return std::unexpected(ReplayError{ReplayError::Code::CannotOpen,
@@ -108,9 +165,20 @@ std::expected<void, ReplayError> writeHashLog(const std::string& path,
     out << "ticks-per-second " << header.ticksPerSecond << "\n";
     out << "widths " << std::hex << header.widthsFingerprint << std::dec << "\n";
     out << "tick-count " << hashes.size() << "\n";
-    for (const StateHash h : hashes) {
-        out << std::hex << h << std::dec << "\n";
+    if (!subsystems.empty()) {
+        out << subsystemHeader() << '\n';
     }
+    out << std::hex;
+    for (std::size_t i = 0; i < hashes.size(); ++i) {
+        out << hashes[i];
+        if (!subsystems.empty()) {
+            for (const StateHash hash : subsystems[i]) {
+                out << ' ' << hash;
+            }
+        }
+        out << '\n';
+    }
+    out.close();
     if (!out) {
         return std::unexpected(
             ReplayError{ReplayError::Code::CannotOpen, "write to " + path + " failed"});
@@ -171,8 +239,25 @@ std::expected<ReplayLog, ReplayError> readHashLog(const std::string& path) {
     log.header.tickCount = declaredTicks;
 
     StateHash h = 0;
-    while (in >> std::hex >> h) {
-        log.hashes.push_back(h);
+    // 's' cannot start a hexadecimal hash. Ordinary v7 logs keep their old
+    // layout, and an older reader rejects a diagnostic log as non-hash input.
+    if (in.peek() == 's') {
+        if (!std::getline(in, line) || line != subsystemHeader()) {
+            return std::unexpected(ReplayError{ReplayError::Code::BadVersion,
+                                              path + ": incompatible subsystem columns"});
+        }
+        while (std::getline(in, line)) {
+            if (!readDiagnosticRow(line, h, log.subsystems.emplace_back())) {
+                return std::unexpected(ReplayError{
+                    ReplayError::Code::NotAReplay,
+                    path + ": malformed subsystem row at tick " + std::to_string(log.hashes.size())});
+            }
+            log.hashes.push_back(h);
+        }
+    } else {
+        while (in >> std::hex >> h) {
+            log.hashes.push_back(h);
+        }
     }
     if (!in.eof()) {
         // Extraction stopped on non-hash input rather than end of file:

@@ -486,12 +486,12 @@ rm::ui::EffectsPreference parseUiEffects(int argc, const char* argv[]) {
             options.matrixMap = mapArg.stem().string();
         }
     }
-    // Before the mode branches: `--march` returns early, and the sanity flag composes with
-    // either mode.
     for (int i = 1; i < argc; ++i) {
-        if (std::string{argv[i]} == "--ai-sanity") {
+        const std::string_view flag{argv[i]};
+        if (flag == "--ai-sanity") {
             options.aiSanity = true;
-            break;
+        } else if (flag == "--hash-subsystems") {
+            options.hashSubsystems = true;
         }
     }
     for (int i = 1; i + 1 < argc; ++i) {
@@ -508,10 +508,10 @@ rm::ui::EffectsPreference parseUiEffects(int argc, const char* argv[]) {
         options.x = static_cast<float>(std::atof(argv[i + 1]));
         options.z = static_cast<float>(std::atof(argv[i + 2]));
         options.seconds = static_cast<float>(std::atof(argv[i + 3]));
-        return options;
+        break;
     }
     // `--play SECONDS`: the same pre-run sim, minus the blanket move order.
-    for (int i = 2; i + 1 < argc; ++i) {
+    for (int i = 2; !options.enabled && i + 1 < argc; ++i) {
         if (std::string{argv[i]} != "--play") {
             continue;
         }
@@ -521,8 +521,7 @@ rm::ui::EffectsPreference parseUiEffects(int argc, const char* argv[]) {
         break;
     }
 
-    // Both take a path and are independent of which pre-run mode is in use, so they are
-    // parsed after it rather than inside either branch.
+    // The log and reporting flags apply to both pre-run modes.
     for (int i = 2; i + 1 < argc; ++i) {
         const std::string flag{argv[i]};
         if (flag == "--hash-log") {

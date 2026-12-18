@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -146,6 +147,77 @@ TEST_CASE("a hash log round-trips through a file") {
     // And the round-trip is exact, including the largest representable hash — a log written
     // in hex and read back in decimal would pass every other assertion here and fail this.
     REQUIRE(read->hashes.back() == 0xFFFFFFFFFFFFFFFFULL);
+}
+
+TEST_CASE("a diagnostic recording identifies all and only the first tick's differences",
+          "[subsystem-hash]") {
+    const TempPath path{"rm_replay_subsystems.log"};
+    rm::sim::UnitStore store;
+    std::vector<rm::sim::Economy> economies(1);
+    auto armies = rm::sim::freeForAll(1);
+    rm::sim::Match match{.armies = armies, .economies = economies};
+    rm::sim::SubsystemHashes initial;
+    const auto hash = rm::sim::hashMatch(store, match, &initial);
+    std::vector<rm::StateHash> hashes(3, hash);
+    std::vector<rm::sim::SubsystemHashes> subsystems(3, initial);
+    REQUIRE(rm::sim::writeHashLog(path.get(), header(), hashes, subsystems).has_value());
+    const auto log = rm::sim::readHashLog(path.get());
+    REQUIRE(log.has_value());
+    REQUIRE(log->subsystems == subsystems);
+    CHECK_FALSE(compareHashes(log->hashes, hashes, log->subsystems, subsystems).diverged);
+
+    (void)store.allocateCommandSerial();
+    economies[0].stored.mass = rm::sim::Mag::fromInt(7);
+    hashes[1] = rm::sim::hashMatch(store, match, &subsystems[1]);
+    (void)match.random.next();
+    hashes[2] = rm::sim::hashMatch(store, match, &subsystems[2]);
+
+    const auto d = compareHashes(log->hashes, hashes, log->subsystems, subsystems);
+    REQUIRE(d.diverged);
+    REQUIRE(d.tick == 1);
+    REQUIRE(d.subsystems.size() == 2);
+    CHECK(std::string{d.subsystems[0].name} == "commands");
+    CHECK(std::string{d.subsystems[1].name} == "economy");
+    const auto economy = static_cast<std::size_t>(rm::sim::HashSubsystem::Economy);
+    CHECK(d.subsystems[1].recorded == initial[economy]);
+    CHECK(d.subsystems[1].replayed == subsystems[1][economy]);
+
+    SECTION("an ordinary reference cannot attribute the mismatch") {
+        const auto plain = compareHashes(log->hashes, hashes, {}, subsystems);
+        CHECK(plain.diverged);
+        CHECK(plain.tick == 1);
+        CHECK(plain.subsystems.empty());
+    }
+    SECTION("a damaged subsystem column cannot be hidden by an unchanged total") {
+        const auto damaged = compareHashes(log->hashes, log->hashes, log->subsystems, subsystems);
+        CHECK(damaged.diverged);
+        CHECK(damaged.tick == 1);
+        CHECK(damaged.subsystems.size() == 2);
+    }
+}
+
+TEST_CASE("a missing subsystem column cannot borrow a hash from the next tick",
+          "[subsystem-hash]") {
+    const TempPath path{"rm_replay_short_row.log"};
+    const std::vector<rm::StateHash> hashes{1, 2};
+    const std::vector<rm::sim::SubsystemHashes> subsystems(2);
+    REQUIRE(rm::sim::writeHashLog(path.get(), header(), hashes, subsystems).has_value());
+    std::ifstream in{path.get()};
+    std::string text;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.starts_with("1 ")) {
+            line.erase(line.rfind(' '));
+        } else if (line.starts_with("2 ")) {
+            line += " 0";
+        }
+        text += line + '\n';
+    }
+    in.close();
+    std::ofstream{path.get()} << text;
+    const auto log = rm::sim::readHashLog(path.get());
+    REQUIRE_FALSE(log.has_value());
+    CHECK(log.error().message.find("tick 0") != std::string::npos);
 }
 
 TEST_CASE("pointing the reader at some other file says so, rather than diverging") {

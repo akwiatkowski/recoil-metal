@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Types.hpp"
+#include "core/sim/StateHash.hpp"
 
 #include <expected>
 #include <span>
@@ -68,6 +69,13 @@ struct Divergence {
     /// invocation.
     bool incomparable = false;
     std::string why;
+
+    struct SubsystemDifference {
+        const char* name;
+        StateHash recorded;
+        StateHash replayed;
+    };
+    std::vector<SubsystemDifference> subsystems;
 };
 
 /// Compares two hash sequences recorded under the same header.
@@ -79,8 +87,11 @@ struct Divergence {
 /// A length mismatch is a divergence at the point one run ran out, not an error: a match
 /// that ended early ended early, and saying so at the tick it happened is more useful than
 /// refusing to answer.
-[[nodiscard]] Divergence compareHashes(std::span<const StateHash> recorded,
-                                       std::span<const StateHash> replayed);
+/// When both runs have subsystem hashes, report all differences at that tick.
+[[nodiscard]] Divergence compareHashes(
+    std::span<const StateHash> recorded, std::span<const StateHash> replayed,
+    std::span<const SubsystemHashes> recordedSubsystems = {},
+    std::span<const SubsystemHashes> replayedSubsystems = {});
 
 /// Checks two headers describe comparable runs, before any hash is looked at.
 [[nodiscard]] Divergence compareHeaders(const ReplayHeader& recorded,
@@ -89,6 +100,7 @@ struct Divergence {
 struct ReplayLog {
     ReplayHeader header;
     std::vector<StateHash> hashes;
+    std::vector<SubsystemHashes> subsystems;  ///< Empty for ordinary v7 recordings.
 };
 
 struct ReplayError {
@@ -105,9 +117,10 @@ struct ReplayError {
 /// Writes a hash log. Text, one hex hash per line after a header, on purpose: a determinism
 /// artifact whose own format needs a tool to read is a poor artifact, and `diff` on two of
 /// these tells you the tick immediately.
-[[nodiscard]] std::expected<void, ReplayError> writeHashLog(const std::string& path,
-                                                            const ReplayHeader& header,
-                                                            std::span<const StateHash> hashes);
+/// Diagnostic logs add a versioned column header and one digest per subsystem.
+[[nodiscard]] std::expected<void, ReplayError> writeHashLog(
+    const std::string& path, const ReplayHeader& header, std::span<const StateHash> hashes,
+    std::span<const SubsystemHashes> subsystems = {});
 
 [[nodiscard]] std::expected<ReplayLog, ReplayError> readHashLog(const std::string& path);
 

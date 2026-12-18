@@ -21,12 +21,12 @@ match() {
     grep -E '^(commands|replay|determinism):' "$out/$name.log"
 }
 
-match live --command-log "$out/orders" --hash-log "$out/live.hash"
+match live --command-log "$out/orders" --hash-subsystems --hash-log "$out/live.hash"
 grep -q '^[0-9][0-9]* post-spawn ' "$out/orders" || {
     echo 'Opening did not exercise a post-spawn order' >&2
     exit 1
 }
-match replay --replay-commands "$out/orders" --check-hash-log "$out/live.hash" --hash-log "$out/replay.hash"
+match replay --replay-commands "$out/orders" --check-hash-log "$out/live.hash" --hash-subsystems --hash-log "$out/replay.hash"
 grep -q '^determinism: MATCH ' "$out/replay.log"
 cmp "$out/live.hash" "$out/replay.hash"
 
@@ -36,3 +36,4 @@ last_tick=$(tail -1 "$out/orders" | cut -d' ' -f1)
 sed '$d' "$out/orders" | awk '/^issue-count / { $2-- } { print }' >"$out/short.orders"
 match changed --replay-commands "$out/short.orders" --check-hash-log "$out/live.hash"
 grep -q "^determinism: DIVERGED at tick $last_tick " "$out/changed.log"
+grep 'subsystem commands: recorded' "$out/changed.log"

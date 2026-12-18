@@ -71,6 +71,10 @@ struct MarchOptions {
     /// project's stated success criterion (PLAN2.md §1.3).
     std::string hashLogPath;
 
+    /// `--hash-subsystems`: include per-subsystem columns in `--hash-log`.
+    /// `--check-hash-log` recognizes those columns without a second flag.
+    bool hashSubsystems = false;
+
     /// A hash log to compare this run against. The check that makes the artifact useful:
     /// it reports the FIRST tick that disagrees, which is a breakpoint rather than a mood.
     std::string checkHashLogPath;

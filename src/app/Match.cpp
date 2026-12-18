@@ -2384,10 +2384,26 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
     // Per-tick state hashes, kept when this run has been asked to record or check them.
     // Reserved up front so the recording cannot itself perturb what it measures by
     // reallocating mid-match.
-    const bool hashing = !options.hashLogPath.empty() || !options.checkHashLogPath.empty();
+    std::optional<rm::sim::ReplayLog> recorded;
+    if (!options.checkHashLogPath.empty()) {
+        auto log = rm::sim::readHashLog(options.checkHashLogPath);
+        if (!log) {
+            std::printf("determinism: cannot read %s — %s\n", options.checkHashLogPath.c_str(),
+                        log.error().message.c_str());
+        } else {
+            recorded = std::move(*log);
+        }
+    }
+    const bool hashing = !options.hashLogPath.empty() || recorded.has_value();
+    const bool detailed = (!options.hashLogPath.empty() && options.hashSubsystems)
+                          || (recorded && !recorded->subsystems.empty());
     std::vector<rm::StateHash> hashes;
+    std::vector<rm::sim::SubsystemHashes> subsystems;
     if (hashing) {
         hashes.reserve(static_cast<std::size_t>(ticks));
+    }
+    if (detailed) {
+        subsystems.reserve(static_cast<std::size_t>(ticks));
     }
 
     const float kTickSeconds = gAppTickRate.secondsPerTick();
@@ -2471,7 +2487,8 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         // that built different things. The renderer's side stays out on its own — the decal
         // buffer is not reachable from a group or a match, so `hashMatch` cannot see it.
         if (hashing) {
-            hashes.push_back(rm::sim::hashMatch(scene.store, runner.match));
+            hashes.push_back(rm::sim::hashMatch(scene.store, runner.match,
+                                                detailed ? &subsystems.emplace_back() : nullptr));
         }
 
         if (!scene.armies.empty()) {
@@ -2822,44 +2839,43 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
         header.widthsFingerprint = rm::sim::widthsFingerprint();
         header.tickCount = hashes.size();
 
-        if (!options.checkHashLogPath.empty()) {
-            const auto recorded = rm::sim::readHashLog(options.checkHashLogPath);
-            if (!recorded) {
-                std::printf("determinism: cannot read %s — %s\n",
-                            options.checkHashLogPath.c_str(),
-                            recorded.error().message.c_str());
+        if (recorded) {
+            auto d = rm::sim::compareHeaders(recorded->header, header);
+            if (!d.incomparable) {
+                d = rm::sim::compareHashes(recorded->hashes, hashes, recorded->subsystems,
+                                           subsystems);
+            }
+            if (d.incomparable) {
+                std::printf("determinism: NOT COMPARABLE — %s\n", d.why.c_str());
+            } else if (!d.diverged) {
+                std::printf("determinism: MATCH — %zu ticks identical to %s\n",
+                            hashes.size(), options.checkHashLogPath.c_str());
             } else {
-                const rm::sim::Divergence heads =
-                    rm::sim::compareHeaders(recorded->header, header);
-                if (heads.incomparable) {
-                    std::printf("determinism: NOT COMPARABLE — %s\n", heads.why.c_str());
-                } else {
-                    const rm::sim::Divergence d =
-                        rm::sim::compareHashes(recorded->hashes, hashes);
-                    if (!d.diverged) {
-                        std::printf("determinism: MATCH — %zu ticks identical to %s\n",
-                                    hashes.size(), options.checkHashLogPath.c_str());
-                    } else {
-                        // The first divergent tick, which is the only one with diagnostic
-                        // value: every later tick is downstream of it.
-                        std::printf("determinism: DIVERGED at tick %llu —"
-                                    " recorded %016llx, this run %016llx\n",
-                                    static_cast<unsigned long long>(d.tick),
-                                    static_cast<unsigned long long>(d.recorded),
-                                    static_cast<unsigned long long>(d.replayed));
-                        if (!d.why.empty()) {
-                            std::printf("            %s\n", d.why.c_str());
-                        }
-                        std::printf("            re-run with --hash-log to capture this"
-                                    " run, then diff the two files at that line\n");
-                    }
+                std::printf("determinism: DIVERGED at tick %llu —"
+                            " recorded %016llx, this run %016llx\n",
+                            static_cast<unsigned long long>(d.tick),
+                            static_cast<unsigned long long>(d.recorded),
+                            static_cast<unsigned long long>(d.replayed));
+                for (const auto& diff : d.subsystems) {
+                    std::printf("            subsystem %s: recorded %016llx, this run %016llx\n",
+                                diff.name, static_cast<unsigned long long>(diff.recorded),
+                                static_cast<unsigned long long>(diff.replayed));
+                }
+                if (!d.why.empty()) {
+                    std::printf("            %s\n", d.why.c_str());
+                } else if (recorded->subsystems.empty()) {
+                    std::printf("            record the reference with --hash-log PATH"
+                                " --hash-subsystems to identify differing subsystems\n");
                 }
             }
         }
 
         if (!options.hashLogPath.empty()) {
-            const auto written =
-                rm::sim::writeHashLog(options.hashLogPath, header, hashes);
+            std::span<const rm::sim::SubsystemHashes> columns;
+            if (options.hashSubsystems) {
+                columns = subsystems;
+            }
+            const auto written = rm::sim::writeHashLog(options.hashLogPath, header, hashes, columns);
             if (written) {
                 std::printf("determinism: %zu tick hashes written to %s\n", hashes.size(),
                             options.hashLogPath.c_str());

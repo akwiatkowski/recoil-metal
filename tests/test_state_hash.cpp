@@ -136,6 +136,58 @@ TEST_CASE("the same state hashes the same, twice running") {
     REQUIRE(a.hash() == first);
 }
 
+TEST_CASE("diagnostic streams isolate changes without moving the match fingerprint",
+          "[subsystem-hash]") {
+    using rm::sim::HashSubsystem;
+    Fixture fixture;
+    (void)fixture.store.spawn({.type = fixture.store.typeAt(0)});
+    rm::sim::Intel intel;
+    auto match = fixture.match();
+    rm::sim::SubsystemHashes before;
+    const auto original = hashMatch(fixture.store, match, &before);
+    REQUIRE(original == hashMatch(fixture.store, match));
+
+    HashSubsystem changed = HashSubsystem::Random;
+    SECTION("drawing from the random stream") {
+        (void)match.random.next();
+    }
+    SECTION("moving the first of two units") {
+        fixture.transforms()[0].x += rm::sim::Fx::fromInt(1);
+        changed = HashSubsystem::Movement;
+    }
+    SECTION("firing a weapon") {
+        fixture.health()[0].reloadRemaining.push_back(3);
+        changed = HashSubsystem::Combat;
+    }
+    SECTION("issuing a queued order") {
+        fixture.store.orders()[0].append(rm::sim::Command{.unit = fixture.store.idAt(0)});
+        changed = HashSubsystem::Commands;
+    }
+    SECTION("adding a shot") {
+        fixture.projectiles.push_back({.ticksRemaining = 1});
+        changed = HashSubsystem::Projectiles;
+    }
+    SECTION("adding an intel grid") {
+        intel.configure(1, rm::sim::Fx::fromInt(100), rm::sim::Fx::fromInt(100),
+                        rm::sim::VisionStyle::ForgedAlliance);
+        match.intel = &intel;
+        changed = HashSubsystem::Intel;
+    }
+    SECTION("a pending diplomacy callback") {
+        fixture.callbacks.diplomacyOffers.emplace(0, 1);
+        changed = HashSubsystem::Callbacks;
+    }
+
+    rm::sim::SubsystemHashes after;
+    const auto updated = hashMatch(fixture.store, match, &after);
+    REQUIRE(updated != original);
+    REQUIRE(updated == hashMatch(fixture.store, match));
+    const auto index = static_cast<std::size_t>(changed);
+    REQUIRE(after[index] != before[index]);
+    after[index] = before[index];
+    CHECK(after == before);
+}
+
 TEST_CASE("silo ammunition state changes the match hash") {
     Fixture fixture;
     const auto baseline = fixture.hash();

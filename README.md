@@ -846,6 +846,7 @@ only appears under one cannot otherwise be captured, tested, or diffed.
 | `--ai-log` / `--ai-debug` / `--ai-sanity` | narrate the AI's decisions and the corpus's own `LOG` lines; the debug report; the closing census of what was built, which bindings were called, and which corpus functions ran |
 | `--log-level <trace\|debug\|info\|warn\|error\|off>` / `--log-file <f>` | filter timestamped operational diagnostics (default `info`) and optionally append the same records to a file; `debug` includes [order and construction lifecycle traces](docs/order-tracing.md) |
 | `--hash-log <f>` / `--check-hash-log <f>` | write a per-tick state hash, or replay against one and name the tick a divergence began at |
+| `--hash-subsystems` | add 20 subsystem fingerprints per tick to `--hash-log`; checking that file automatically reports which groups differ at the first mismatch. Affected groups can include downstream effects, not just the cause. |
 | `--command-log <f>` / `--replay-commands <f>` | record the orders given, or play them back into the same match |
 | `--print-events` | narrate the sim's own event queue |
 | `--volume <0–1>` / `--mute` | the mixer |
