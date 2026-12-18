@@ -65,6 +65,8 @@ struct PoseUniforms {
     float telescopeDistance;// SIGNED telescope slide travel, elmos; 0 without a telescope bone
     uint unpackOneshot;     // play once and hold the last frame, for deploy anims
     uint turretAim;
+    uint instanceCapacity;
+    uint secondaryCount;
     float4 yawPivot;    // xyz pivot; w unused
     float4 yawAxis;     // xyz unit axis; w unused
     float4 pitchPivot;  // xyz pivot; w unused
@@ -211,6 +213,27 @@ static float3 rotateBy(float4 q, float3 v) {
     return v + 2.0 * cross(u, t);
 }
 
+// Each ring slot stores its dense instances followed by the secondary joints.
+// A joint transforms the already animated bone before the primary ring and arm.
+static BoneTransformIn unitBone(const device BoneTransformIn* bones,
+                                const device UnitInstanceIn* instances,
+                                uint iid, uint boneIndex, PoseUniforms p) {
+    BoneTransformIn bone = bones[boneIndex];
+    const uint joint = bone.builderFlags >> 8u;
+    if (joint != 0u && p.secondaryCount != 0u) {
+        const device BoneTransformIn* palette =
+            reinterpret_cast<const device BoneTransformIn*>(instances + p.instanceCapacity);
+        const BoneTransformIn aim = palette[iid * p.secondaryCount + joint - 1u];
+        const float4 a = float4(aim.rotation);
+        const float4 b = float4(bone.rotation);
+        bone.translation = packed_float3(rotateBy(a, float3(bone.translation))
+                                          + float3(aim.translation));
+        bone.rotation = packed_float4(a.x * b.x - dot(a.yzw, b.yzw),
+            a.x * b.yzw + b.x * a.yzw + cross(a.yzw, b.yzw));
+    }
+    return bone;
+}
+
 struct UnitOut {
     float4 position [[position]];
     float3 normal;
@@ -315,7 +338,8 @@ vertex UnitOut unitVertex(uint vid [[vertex_id]],
     // At rest this is a translation for Recoil content and the identity for
     // Supreme Commander content, whose vertices are already posed
     // (core/model/Pose.hpp); under animation it is the full rigid transform.
-    const BoneTransformIn bone = bones[poseIndex * p.boneCount + v.boneIndex];
+    const BoneTransformIn bone = unitBone(bones, instances, iid,
+                                           poseIndex * p.boneCount + v.boneIndex, p);
     const float4 boneRotation = float4(bone.rotation);
     const float3 local = applyBuilderAim(
         rotateBy(boneRotation, float3(v.position)) + float3(bone.translation), bone, inst, p);

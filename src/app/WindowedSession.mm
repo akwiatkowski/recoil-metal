@@ -2391,7 +2391,7 @@ int runWindowed(const Session& session) {
             uploadNewBatches();
 
             for (std::size_t batch = 0; batch < units.drawScratch.size(); ++batch) {
-                window.setInstances(batch, units.drawScratch[batch]);
+                window.setInstances(batch, units.drawScratch[batch], units.batches[batch].secondaryPoses);
             }
 
             // The fog, from the same grid that decided which of those instances exist.

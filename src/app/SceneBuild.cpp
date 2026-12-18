@@ -12,6 +12,7 @@
 #include "core/unit/FaDuration.hpp"
 #include "core/unit/UnitBlueprint.hpp"
 #include "core/sim/BuildOrder.hpp"
+#include "core/sim/Combat.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -40,10 +41,10 @@ namespace rm::app {
 /// is the hull's. A blueprint that states no range keeps the arc's limits, the
 /// historical answer. Speeds arrive in radians already. The muzzle doubles as the
 /// aim point — it is what the barrel is pointing at the target with.
-[[nodiscard]] std::optional<std::pair<rm::TurretAimSpec, std::size_t>>
-turretSpecFor(const rm::unitdef::UnitDef& def) {
+[[nodiscard]] static std::optional<std::pair<rm::TurretAimSpec, std::size_t>>
+nextTurretSpec(const rm::unitdef::UnitDef& def, std::size_t first) {
     constexpr float kDegToRad = std::numbers::pi_v<float> / 180.0f;
-    for (std::size_t w = 0; w < def.weapons.size(); ++w) {
+    for (std::size_t w = first; w < def.weapons.size(); ++w) {
         const rm::unitdef::Weapon& weapon = def.weapons[w];
         if (!weapon.turreted || weapon.turretYawBone.empty() || weapon.turretPitchBone.empty()
             || weapon.muzzleBone.empty()) {
@@ -81,6 +82,74 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
     return std::nullopt;
 }
 
+std::optional<std::pair<rm::TurretAimSpec, std::size_t>>
+turretSpecFor(const rm::unitdef::UnitDef& def) {
+    return nextTurretSpec(def, 0);
+}
+
+static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
+                                                   const rm::unitdef::UnitDef& def,
+                                                   const TurretRig& primary) {
+    rm::SecondaryTurrets result;
+    auto spec = nextTurretSpec(def, primary.weapon + 1);
+    if (!spec) return result;
+
+    // SCM lists parents first. The first marked bone is the physical joint,
+    // regardless of name casing or how many weapon labels reference it.
+    struct Axes {
+        std::size_t yaw = UnitScene::kNoBatch;
+        std::size_t pitch = UnitScene::kNoBatch;
+        bool dual = false;
+    };
+    std::vector<Axes> owners(model.bones.size());
+    const auto claim = [&](const rm::BuilderAimRig& rig, std::size_t weapon,
+                           std::uint32_t flag) {
+        const auto first = std::ranges::find_if(rig.boneFlags,
+            [flag](std::uint32_t flags) { return (flags & flag) != 0; });
+        if (first == rig.boneFlags.end()) return UnitScene::kNoBatch;
+        auto& axes = owners[static_cast<std::size_t>(first - rig.boneFlags.begin())];
+        auto& owner = flag == rm::kTurretYawBone ? axes.yaw : axes.pitch;
+        if (owner == UnitScene::kNoBatch) {
+            owner = weapon;
+            if (flag == rm::kTurretPitch2Bone) axes.dual = true;
+        }
+        return owner;
+    };
+    for (const auto flag : {rm::kTurretYawBone, rm::kTurretPitchBone, rm::kTurretPitch2Bone})
+        claim(primary.rig, primary.weapon, flag);
+
+    for (; spec; spec = nextTurretSpec(def, spec->second + 1)) {
+        auto rig = rm::resolveTurretAim(model, spec->first);
+        if (!rig.exists()) continue;
+        const auto w = spec->second;
+        const auto yaw = claim(rig, w, rm::kTurretYawBone);
+        const auto pitch = claim(rig, w, rm::kTurretPitchBone);
+        const auto dual = claim(rig, w, rm::kTurretPitch2Bone);
+        if (yaw == w || pitch == w || dual == w)
+            result.mounts.push_back({w, yaw, std::move(rig)});
+    }
+    if (result.mounts.empty()) return result;
+
+    result.boneJoints.resize(model.bones.size());
+    for (std::size_t bone = 0; bone < model.bones.size(); ++bone) {
+        const int parent = model.bones[bone].parent;
+        auto& joint = result.boneJoints[bone];
+        if (parent >= 0) joint = result.boneJoints[static_cast<std::size_t>(parent)];
+        const auto append = [&](std::size_t weapon, std::uint32_t axis) {
+            if (weapon == UnitScene::kNoBatch || weapon == primary.weapon) return;
+            const auto mount = std::ranges::find(result.mounts, weapon,
+                                                 &rm::SecondaryTurrets::Mount::weapon);
+            result.joints.push_back({static_cast<std::size_t>(mount - result.mounts.begin()),
+                                     axis, joint});
+            joint = static_cast<std::uint32_t>(result.joints.size());
+        };
+        append(owners[bone].yaw, rm::kTurretYawBone);
+        append(owners[bone].pitch, owners[bone].dual
+            ? rm::kTurretPitch2Bone | rm::kTurretYaw2Bone : rm::kTurretPitchBone);
+    }
+    return result;
+}
+
 [[nodiscard]] TurretRig resolveTurretRig(const rm::Model& model,
                                          const rm::unitdef::UnitDef* def) {
     if (def == nullptr) {
@@ -90,8 +159,9 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
     if (!spec) {
         return {};
     }
-    rm::BuilderAimRig rig = rm::resolveTurretAim(model, spec->first);
-    if (!rig.exists()) {
+    TurretRig turret{.rig = rm::resolveTurretAim(model, spec->first), .weapon = spec->second};
+    turret.secondaryTurrets = resolveSecondaryTurrets(model, *def, turret);
+    if (!turret.rig.exists()) {
         // Silent otherwise: the applier skips the unit outright, which reads
         // as "the turret never moves" with no error anywhere.
         const rm::unitdef::Weapon& gun = def->weapons[spec->second];
@@ -100,9 +170,8 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
                         def->name.c_str(), gun.label.c_str(),
                         gun.turretYawBone.c_str(), gun.turretPitchBone.c_str(),
                         gun.muzzleBone.c_str());
-        return {};
+        return turret;
     }
-    TurretRig turret{.rig = std::move(rig), .weapon = spec->second};
     const rm::unitdef::Weapon& weapon = def->weapons[spec->second];
     // The recoil slide: rack subtree flags, then the telescope's own channel
     // OR'd in beside them — retail gives each its own CSlideManipulator with
@@ -128,6 +197,135 @@ turretSpecFor(const rm::unitdef::UnitDef& def) {
     turret.telescopeDistanceElmos = recoil.telescopeDistanceElmos;
     turret.telescopeReturnPerTick = recoil.telescopeReturnPerTick;
     return turret;
+}
+
+void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
+    std::erase_if(secondaryAim, [this](const auto& entry) {
+        return !store.alive(entry.second.id);
+    });
+    if (std::ranges::none_of(batches, [](const auto& batch) {
+            return !batch.secondaryTurrets.mounts.empty();
+        })) return;
+
+    for (const auto& unit : snapshotCurrent.units) {
+        const auto batch = batchOf(unit.type);
+        if (batch >= batches.size()) continue;
+        const auto& drawn = batches[batch];
+        const auto& mounts = drawn.secondaryTurrets.mounts;
+        if (mounts.empty()) continue;
+        const auto slot = unit.id.index;
+        auto& poses = secondaryAim[slot];
+        poses.id = unit.id;
+        poses.byWeapon.resize(mounts.back().weapon + 1);
+
+        const auto& hull = unit.transform;
+        const rm::InstancePlacement placement{
+            .position = {sim::fxToFloat(hull.x), sim::fxToFloat(hull.y), sim::fxToFloat(hull.z)},
+            .rotationX = sim::radiansFromBrad(hull.pitch),
+            .rotationY = sim::radiansFromBrad(hull.heading),
+            .rotationZ = sim::radiansFromBrad(hull.roll),
+            .scale = unit.type < typeScale.size() ? typeScale[unit.type] : 1.0f,
+        };
+        const auto& targets = store.health()[slot].automaticTargets;
+        const auto* order = store.orders()[slot].active();
+        const bool attack = order && order->kind() == sim::CommandKind::Attack;
+        for (const auto& mount : mounts) {
+            auto& pose = poses.byWeapon[mount.weapon];
+            pose.previous = pose.current;
+            const auto target = attack ? order->target()
+                : mount.weapon < targets.size() ? targets[mount.weapon] : sim::UnitId{};
+            rm::BuilderAimAngles goal{};
+            if (store.alive(target)) {
+                const auto point = sim::automaticTrackPosition(
+                    target, unit.armyIndex, store, catalog, armies,
+                    !attack && intel.active() ? &intel : nullptr, tick, gAppTickRate);
+                const auto local = rm::builderTargetInModel(
+                    {sim::fxToFloat(point[0]), sim::fxToFloat(point[1]), sim::fxToFloat(point[2])},
+                    placement);
+                std::optional<float> sharedYaw;
+                if (mount.yawOwner == drawn.turretWeapon)
+                    sharedYaw = sim::radiansFromBrad(unit.turretYaw);
+                else if (mount.yawOwner < mount.weapon)
+                    sharedYaw = poses.byWeapon[mount.yawOwner].current.yaw;
+                goal = rm::builderAimAt(mount.rig, local, sharedYaw);
+            }
+            pose.current = rm::stepBuilderAim(pose.previous, goal, mount.rig,
+                                               gAppTickRate.secondsPerTick());
+        }
+    }
+}
+
+static rm::BuilderAimAngles interpolateAim(const UnitScene::SecondaryAim& pose, float alpha) {
+    if (alpha >= 1.0f) return pose.current;
+    const auto mix = [alpha](float a, float b) {
+        return a + alpha * std::remainder(b - a, 2.0f * std::numbers::pi_v<float>);
+    };
+    const auto& a = pose.previous;
+    const auto& b = pose.current;
+    return {mix(a.yaw, b.yaw), mix(a.pitch, b.pitch),
+            mix(a.yaw2, b.yaw2), mix(a.pitch2, b.pitch2)};
+}
+
+void UnitScene::gatherSecondaryTurrets(float alpha, std::span<const sim::UnitId> currentUnits) {
+    for (std::size_t b = 0; b < batches.size(); ++b) {
+        auto& batch = batches[b];
+        const auto& turrets = batch.secondaryTurrets;
+        if (turrets.joints.empty()) continue;
+        auto& palette = batch.secondaryPoses;
+        palette.clear();
+        palette.reserve(drawSlotOf[b].size() * turrets.joints.size());
+        for (const auto slot : drawSlotOf[b]) {
+            const auto found = secondaryAim.find(slot);
+            if (found == secondaryAim.end() || found->second.id != store.idAt(slot)) {
+                palette.resize(palette.size() + turrets.joints.size());
+                continue;
+            }
+            auto& poses = found->second;
+            const float blend = std::ranges::find(currentUnits, poses.id) != currentUnits.end()
+                                    ? 1.0f : alpha;
+            for (const auto& mount : turrets.mounts) {
+                if (mount.weapon >= poses.byWeapon.size()) continue;
+                auto& pose = poses.byWeapon[mount.weapon];
+                pose.shown = interpolateAim(pose, blend);
+            }
+
+            // Parent-first, in model space. All vertices below a joint share
+            // this result; animation still runs before the joint on the GPU.
+            const auto base = palette.size();
+            for (const auto& joint : turrets.joints) {
+                const auto& mount = turrets.mounts[joint.mount];
+                const auto& rig = mount.rig;
+                const auto angles = mount.weapon < poses.byWeapon.size()
+                    ? poses.byWeapon[mount.weapon].shown : rm::BuilderAimAngles{};
+                auto transform = joint.parent ? palette[base + joint.parent - 1]
+                                              : rm::BoneTransform{};
+                if (joint.axis == rm::kTurretYawBone) {
+                    transform = rm::rotateJoint(transform, rig.yawPivot, rig.yawAxis, angles.yaw);
+                } else if (joint.axis == rm::kTurretPitchBone) {
+                    transform = rm::rotateJoint(transform, rig.pitchPivot, rig.pitchAxis, angles.pitch);
+                } else {
+                    transform = rm::rotateJoint(transform, rig.pitch2Pivot, rig.yawAxis, angles.yaw2);
+                    transform = rm::rotateJoint(transform, rig.pitch2Pivot, rig.pitch2Axis, angles.pitch2);
+                }
+                palette.push_back(transform);
+            }
+        }
+    }
+}
+
+void UnitScene::poseSecondaryMuzzle(std::array<float, 3>& point,
+                                    const rm::SecondaryTurrets& turrets, std::size_t bone,
+                                    sim::UnitId id, bool drawn) const {
+    const auto found = secondaryAim.find(id.index);
+    if (found == secondaryAim.end() || found->second.id != id) return;
+    for (auto index = turrets.boneJoints[bone]; index != 0;) {
+        const auto& joint = turrets.joints[index - 1];
+        const auto& mount = turrets.mounts[joint.mount];
+        const auto& pose = found->second.byWeapon[mount.weapon];
+        point = rm::applyBuilderAim(point, joint.axis, mount.rig,
+                                    drawn ? pose.shown : pose.current);
+        index = joint.parent;
+    }
 }
 
 /// A type's deploy animation: the first weapon's WeaponUnpackAnimation, loaded
@@ -946,7 +1144,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
             // govern building placement (P3.4, `core/data/MoveDef.hpp`).
             const rm::data::MoveDef move = rm::data::moveDefFor(unit->def);
 
-            const TurretRig turretRig = resolveTurretRig(scene.models.back(), &unit->def);
+            TurretRig turretRig = resolveTurretRig(scene.models.back(), &unit->def);
             const rm::sca::Animation* unpack = loadUnpackAnimation(scene, content, unit->def);
             const rm::sca::Animation* walk = unit->def.isMobile()
                 ? loadWalkAnimation(
@@ -967,6 +1165,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                                                 unit->def.buildEffectBones),
                 .turretAim = std::move(turretRig.rig),
                 .turretWeapon = turretRig.weapon,
+                .secondaryTurrets = std::move(turretRig.secondaryTurrets),
                 .recoilFlags = std::move(turretRig.recoilFlags),
                 .recoilDistanceElmos = turretRig.recoilDistanceElmos,
                 .recoilReturnPerTick = turretRig.recoilReturnPerTick,
@@ -1140,7 +1339,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
         // guesses standing in for a fact the blueprint had all along: `RULEUMT_*` says what this
         // unit crosses (P3.4). ADR-027 said passability comes from motion class; now it does.
         const rm::data::MoveDef move = rm::data::moveDefFor(unit->def);
-        const TurretRig turretRig = resolveTurretRig(scene.models.back(), &unit->def);
+        TurretRig turretRig = resolveTurretRig(scene.models.back(), &unit->def);
         const rm::sca::Animation* unpack = loadUnpackAnimation(scene, content, unit->def);
         const rm::sca::Animation* reload = loadReloadAnimation(scene, content, unit->def);
         // The walk cycle the blueprint declares, else the one beside the mesh.
@@ -1166,6 +1365,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                                                 unit->def.buildEffectBones),
             .turretAim = std::move(turretRig.rig),
             .turretWeapon = turretRig.weapon,
+            .secondaryTurrets = std::move(turretRig.secondaryTurrets),
             .recoilFlags = std::move(turretRig.recoilFlags),
             .recoilDistanceElmos = turretRig.recoilDistanceElmos,
             .recoilReturnPerTick = turretRig.recoilReturnPerTick,
@@ -1215,7 +1415,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                         const std::string shading = unit->def.lod1Spec.empty()
                                                         ? unit->shadingPath
                                                         : dir + unit->def.lod1Spec;
-                        const TurretRig turretLod =
+                        TurretRig turretLod =
                             resolveTurretRig(scene.models.back(), &unit->def);
                         scene.batches.push_back(rm::UnitBatch{
                             .model = &scene.models.back(),
@@ -1232,8 +1432,9 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
                             .builderAim = rm::resolveBuilderAim(
                                 scene.models.back(), unit->def.builderArm,
                                 unit->def.buildEffectBones),
-                            .turretAim = turretLod.rig,
+                            .turretAim = std::move(turretLod.rig),
                             .turretWeapon = turretLod.weapon,
+                            .secondaryTurrets = std::move(turretLod.secondaryTurrets),
                             .recoilFlags = std::move(turretLod.recoilFlags),
                             .recoilDistanceElmos = turretLod.recoilDistanceElmos,
                             .recoilReturnPerTick = turretLod.recoilReturnPerTick,
@@ -2161,7 +2362,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
             });
         }
 
-        const TurretRig turretRig =
+        TurretRig turretRig =
             resolveTurretRig(scene.models.back(), def ? &*def : nullptr);
         const rm::sca::Animation* unpack =
             def ? loadUnpackAnimation(scene, content, *def) : nullptr;
@@ -2178,6 +2379,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
                               : rm::BuilderAimRig{},
             .turretAim = std::move(turretRig.rig),
             .turretWeapon = turretRig.weapon,
+            .secondaryTurrets = std::move(turretRig.secondaryTurrets),
             .recoilFlags = std::move(turretRig.recoilFlags),
             .recoilDistanceElmos = turretRig.recoilDistanceElmos,
             .recoilReturnPerTick = turretRig.recoilReturnPerTick,

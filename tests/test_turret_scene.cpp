@@ -74,6 +74,125 @@ namespace {
 
 } // namespace
 
+TEST_CASE("independent mounts slew by weapon and pose the matching flash and mesh",
+          "[turret][multi-mount]") {
+    rm::app::UnitScene scene;
+    scene.interpolate = true;
+    auto& tank = scene.definitions.emplace_back(turretTank());
+    auto& model = scene.models.emplace_back(turretModel());
+    tank.meshToElmos = 2.0f;
+    model.bones.insert(model.bones.end(), {
+        {.name = "PortRing", .parent = 0, .globalOffset = {2, 1, 0}},
+        {.name = "PortBarrel", .parent = 4, .globalOffset = {2, 1, 0}},
+        {.name = "PortTip", .parent = 5, .globalOffset = {2, 1, 3}},
+        {.name = "AftRing", .parent = 0, .globalOffset = {-2, 1, 0}},
+        {.name = "AftBarrel", .parent = 7, .globalOffset = {-2, 1, 0}},
+        {.name = "AftTip", .parent = 8, .globalOffset = {-2, 1, 3}},
+        {.name = "HighBarrel", .parent = 4, .globalOffset = {2, 2, 0}},
+        {.name = "HighTip", .parent = 10, .globalOffset = {2, 2, 3}},
+    });
+    const float dt = rm::app::gAppTickRate.secondsPerTick();
+    auto gun = tank.weapons.front();
+    gun.label = "Port";
+    gun.turretYawBone = "PortRing";
+    gun.turretPitchBone = "PortBarrel";
+    gun.muzzleBone = "PortTip";
+    gun.turretYawSpeedRadPerSecond = 0.2f / dt;
+    tank.weapons.push_back(gun);
+    gun.label = "Alias";
+    gun.turretYawBone = "portring";
+    gun.turretPitchBone = "PORTBARREL";
+    tank.weapons.push_back(gun);
+    gun.label = "High";
+    gun.turretPitchBone = "HighBarrel";
+    gun.muzzleBone = "HighTip";
+    gun.turretPitchSpeedRadPerSecond = 0.1f / dt;
+    tank.weapons.push_back(gun);
+    gun.label = "Aft";
+    gun.turretYawBone = "AftRing";
+    gun.turretPitchBone = "AftBarrel";
+    gun.muzzleBone = "AftTip";
+    gun.turretYawSpeedRadPerSecond = 0.3f / dt;
+    tank.weapons.push_back(gun);
+
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank, rm::app::gAppTickRate);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), tank.meshToElmos);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    auto& batch = scene.batches.emplace_back(rm::UnitBatch{
+        .model = &model, .turretAim = std::move(rig.rig), .turretWeapon = rig.weapon,
+        .secondaryTurrets = std::move(rig.secondaryTurrets),
+    });
+    scene.setBatchForType(type, 0);
+    rm::app::publishTurretMount(scene, type, tank.meshToElmos);
+
+    const auto spawn = [&](int x, int y, int z) {
+        return scene.store.spawn({.type = type,
+            .transform = {.x = rm::sim::Fx::fromInt(x), .y = rm::sim::Fx::fromInt(y),
+                          .z = rm::sim::Fx::fromInt(z)},
+            .health = rm::sim::initialHealth(tank.health)});
+    };
+    const auto shooter = spawn(100, 0, 100);
+    const auto west = spawn(50, 2, 100);
+    const auto east = spawn(150, 2, 100);
+    const auto high = spawn(104, 54, 150);
+    scene.store.motion()[shooter.index].turretYaw = rm::sim::kBradQuarterTurn;
+    scene.store.health()[shooter.index].automaticTargets = {east, west, east, high, east};
+    scene.store.health()[east.index].automaticTargets = {west, high};
+    scene.publish(0);
+    scene.publish(1);
+    scene.advanceSecondaryTurrets(0);
+
+    // No gather yet: events need the tick pose, including the off-centre
+    // pivot and mesh scale. The alias shares the port gun, not its target.
+    const auto tip = scene.weaponMuzzle(shooter, "test_turret_tank:Port");
+    REQUIRE(tip);
+    CHECK((*tip)[0] == Approx(104 - 6 * std::sin(0.2f)));
+    CHECK((*tip)[2] == Approx(100 + 6 * std::cos(0.2f)));
+    CHECK(scene.weaponMuzzle(shooter, "test_turret_tank:Alias") == tip);
+    const auto aft = scene.weaponMuzzle(shooter, "test_turret_tank:Aft");
+    REQUIRE(aft);
+    CHECK((*aft)[0] == Approx(96 + 6 * std::sin(0.3f)));
+
+    scene.gatherForDrawing(0.5f);
+    const auto& instance = batch.instances[scene.drawIndexOf[shooter.index].instance];
+    const auto flash = scene.weaponMuzzle(shooter, "test_turret_tank:High", 0, &instance);
+    REQUIRE(flash);
+    // Shared yaw (-0.1), independent pitch (-0.05), neither applied twice.
+    CHECK((*flash)[0] == Approx(104 - 6 * std::cos(0.05f) * std::sin(0.1f)));
+    CHECK((*flash)[1] == Approx(4 + 6 * std::sin(0.05f)));
+    CHECK((*flash)[2] == Approx(100 + 6 * std::cos(0.05f) * std::cos(0.1f)));
+    const auto joint = batch.secondaryTurrets.boneJoints.at(11);
+    REQUIRE(joint != 0);
+    const auto& palette = batch.secondaryPoses;
+    const auto stride = batch.secondaryTurrets.joints.size();
+    const auto& posed = palette.at(scene.drawIndexOf[shooter.index].instance * stride + joint - 1);
+    const auto rotated = rm::rotateByQuaternion(posed.rotation, model.bones[11].globalOffset);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const auto vertex = instance.position[axis]
+            + instance.scale * (rotated[axis] + posed.translation[axis]);
+        CHECK(vertex == Approx((*flash)[axis]));
+    }
+    const auto& idle = palette.at(scene.drawIndexOf[west.index].instance * stride + joint - 1);
+    CHECK(idle.rotation[0] == Approx(1.0f));
+    CHECK(instance.turretYaw == Approx(std::numbers::pi_v<float> / 2));
+    CHECK(scene.weaponMuzzle(shooter, "test_turret_tank:Port") == tip);
+
+    // A render without another tick does not advance the slew. A recycled
+    // target slot must not be tracked; the unassigned gun returns to rest.
+    scene.gatherForDrawing(1.0f);
+    CHECK(scene.weaponMuzzle(shooter, "test_turret_tank:Port") == tip);
+    scene.store.kill(west);
+    const auto replacement = spawn(30, 2, 100);
+    REQUIRE(replacement.index == west.index);
+    scene.publish(2);
+    scene.advanceSecondaryTurrets(1);
+    const auto rest = scene.weaponMuzzle(shooter, "test_turret_tank:Port");
+    REQUIRE(rest);
+    CHECK((*rest)[0] == Approx(104.0f));
+    CHECK((*rest)[2] == Approx(106.0f));
+}
+
 TEST_CASE("a turreted unit aims its drawn turret at its live target", "[turret]") {
     const rm::HeightField field = flatField();
     rm::app::UnitScene scene;

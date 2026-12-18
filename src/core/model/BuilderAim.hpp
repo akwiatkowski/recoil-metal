@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -70,6 +71,7 @@ struct BuilderAimRig {
     std::array<float, 3> pitch2Pivot{};
     std::array<float, 3> pitch2Axis{{1.0f, 0.0f, 0.0f}};
     bool hasPitch2 = false;
+    std::array<float, 3> aimDir2{{0.0f, 0.0f, 1.0f}};
 
     [[nodiscard]] bool exists() const noexcept { return !boneFlags.empty(); }
 };
@@ -182,10 +184,10 @@ struct RecoilSpec {
                                            float meshToElmos,
                                            float ticksPerSecond) noexcept;
 
-/// The clamped two-axis pose that points the rig at a model-space target.
-/// The clamped two-axis pose that points the rig at a model-space target.
+/// A shared ring's owner sets its yaw; a second barrel still solves its own pitch.
 [[nodiscard]] BuilderAimAngles builderAimAt(const BuilderAimRig& rig,
-                                            const std::array<float, 3>& target) noexcept;
+                                            const std::array<float, 3>& target,
+                                            std::optional<float> sharedYaw = {}) noexcept;
 
 /// Slews toward an aim pose at the blueprint's rates. A non-positive dt snaps, as deterministic
 /// headless captures do elsewhere in presentation.

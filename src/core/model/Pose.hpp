@@ -31,6 +31,12 @@ static_assert(sizeof(BoneTransform) == 32,
               "BoneTransform must stay tightly packed — the shader reads it as a "
               "packed_float4 and a packed_float3");
 
+/// Appends a local rotation about a model-space pivot to the parent joint.
+[[nodiscard]] BoneTransform rotateJoint(const BoneTransform& parent,
+                                        const std::array<float, 3>& pivot,
+                                        const std::array<float, 3>& unitAxis,
+                                        float angle) noexcept;
+
 // The transform each bone contributes when nothing is animating.
 //
 // This is where the two families' vertex conventions are reconciled, and it is

@@ -242,6 +242,7 @@ constexpr NS::UInteger kUniformBufferIndex = 1;
 constexpr NS::UInteger kInstanceBufferIndex = 2;
 constexpr NS::UInteger kBoneBufferIndex = 3;
 constexpr NS::UInteger kPoseUniformBufferIndex = 4;
+constexpr NS::UInteger kOutlineIndexBufferIndex = 5;
 
 // The build effect's own block, beside the frame uniforms rather than in their
 // slot: it used to squat on kUniformBufferIndex, which is why the construction
@@ -279,9 +280,11 @@ struct PoseUniforms {
     /// Nonzero when the batch carries a resolved TURRET rig — the second pivot
     /// set below is then live and the shader aims bits 3-5 of each bone's flags.
     std::uint32_t turretAim = 0;
+    std::uint32_t instanceCapacity = 0;
+    std::uint32_t secondaryCount = 0;
     /// MSL pads the header to float4 alignment before yawPivot; C++ needs the
     /// pad written out because std::array<float,4> is only 4-aligned.
-    float pad[3] = {};
+    float pad = 0.0f;
     std::array<float, 4> yawPivot{};
     std::array<float, 4> yawAxis{};
     std::array<float, 4> pitchPivot{};
@@ -302,7 +305,10 @@ static_assert(offsetof(PoseUniforms, turretYawPivot) == 112,
 // builderYaw/Pitch, the turret owns bits 3-5 and turretYaw/Pitch. A unit like
 // the ACU carries both, and their bone subtrees never overlap.
 inline void setAimUniforms(PoseUniforms& pose, const BuilderAimRig& rig,
-                           const BuilderAimRig& turretRig) noexcept {
+                           const BuilderAimRig& turretRig, std::size_t instanceCapacity,
+                           std::size_t secondaryCount) noexcept {
+    pose.instanceCapacity = static_cast<std::uint32_t>(instanceCapacity);
+    pose.secondaryCount = static_cast<std::uint32_t>(secondaryCount);
     if (rig.exists()) {
         pose.builderAim = 1;
         for (std::size_t i = 0; i < 3; ++i) {

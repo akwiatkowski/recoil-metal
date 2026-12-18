@@ -39,12 +39,15 @@ vertex float4 outlineVertex(uint vid [[vertex_id]],
                             constant Uniforms& u [[buffer(1)]],
                             const device UnitInstanceIn* instances [[buffer(2)]],
                             const device BoneTransformIn* bones [[buffer(3)]],
-                            constant PoseUniforms& p [[buffer(4)]]) {
+                            constant PoseUniforms& p [[buffer(4)]],
+                            const device uint* selected [[buffer(5)]]) {
     const UnitVertexIn v = vertices[vid];
-    const UnitInstanceIn inst = instances[iid];
+    const uint source = selected[iid];
+    const UnitInstanceIn inst = instances[source];
 
     const uint poseIndex = poseIndexFor(p, inst.animationPhase);
-    const BoneTransformIn bone = bones[poseIndex * p.boneCount + v.boneIndex];
+    const BoneTransformIn bone = unitBone(bones, instances, source,
+                                           poseIndex * p.boneCount + v.boneIndex, p);
     const float4 boneRotation = float4(bone.rotation);
     // The aim pose too: a silhouette traced around the REST pose would outline a
     // barrel that is not where it is drawn.

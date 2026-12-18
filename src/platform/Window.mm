@@ -666,8 +666,9 @@ void Window::setUnits(std::span<const dds::Texture> textures, std::span<const ch
     impl_->renderer->setUnits(textures, srgb, batches);
 }
 
-void Window::setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances) {
-    impl_->renderer->setInstances(batchIndex, instances);
+void Window::setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances,
+                          std::span<const BoneTransform> secondaryPoses) {
+    impl_->renderer->setInstances(batchIndex, instances, secondaryPoses);
 }
 
 void Window::onFrame(std::function<void(float seconds)> callback) {

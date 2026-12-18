@@ -267,6 +267,7 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
             const Vec3 dir1 = rig.aimDir;
             const Vec3 dir2 = subtract(
                 model.bones[static_cast<std::size_t>(muzzle2)].globalOffset, rig.pitch2Pivot);
+            if (dot(dir2, dir2) > 0.000001f) rig.aimDir2 = dir2;
             if (dot(cross(rig.pitch2Axis, dir2), cross(rig.pitchAxis, dir1)) < 0.0f) {
                 rig.pitch2Axis = scale(rig.pitch2Axis, -1.0f);
             }
@@ -284,14 +285,16 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
     return rig;
 }
 
-BuilderAimAngles builderAimAt(const BuilderAimRig& rig, const std::array<float, 3>& target) noexcept {
+BuilderAimAngles builderAimAt(const BuilderAimRig& rig, const std::array<float, 3>& target,
+                              std::optional<float> sharedYaw) noexcept {
     if (!rig.exists()) {
         return {};
     }
     BuilderAimAngles answer;
-    answer.yaw = std::clamp(signedAngle(subtract(rig.aimPoint, rig.yawPivot),
-                                        subtract(target, rig.yawPivot), rig.yawAxis),
-                            rig.yawMin, rig.yawMax);
+    answer.yaw = sharedYaw ? *sharedYaw
+                           : std::clamp(signedAngle(subtract(rig.aimPoint, rig.yawPivot),
+                                                    subtract(target, rig.yawPivot), rig.yawAxis),
+                                        rig.yawMin, rig.yawMax);
 
     // Undo the chosen parent yaw before solving the child's pitch. Applying pitch and then yaw
     // in the shader is the exact inverse sequence.
@@ -301,6 +304,13 @@ BuilderAimAngles builderAimAt(const BuilderAimRig& rig, const std::array<float, 
                                           subtract(targetBeforeYaw, rig.pitchPivot),
                                           rig.pitchAxis),
                               rig.pitchMin, rig.pitchMax);
+    if (rig.hasPitch2) {
+        const auto toTarget = subtract(targetBeforeYaw, rig.pitch2Pivot);
+        answer.yaw2 = signedAngle(rig.aimDir2, toTarget, rig.yawAxis);
+        answer.pitch2 = std::clamp(signedAngle(rig.aimDir2,
+            rotateAxis(toTarget, rig.yawAxis, -answer.yaw2), rig.pitch2Axis),
+            rig.pitchMin, rig.pitchMax);
+    }
     return answer;
 }
 
@@ -311,6 +321,10 @@ BuilderAimAngles stepBuilderAim(BuilderAimAngles from, BuilderAimAngles to,
     }
     from.yaw = step(from.yaw, to.yaw, std::max(0.0f, rig.yawSlew * dtSeconds));
     from.pitch = step(from.pitch, to.pitch, std::max(0.0f, rig.pitchSlew * dtSeconds));
+    if (rig.hasPitch2) {
+        from.yaw2 = step(from.yaw2, to.yaw2, std::max(0.0f, rig.yawSlew * dtSeconds));
+        from.pitch2 = step(from.pitch2, to.pitch2, std::max(0.0f, rig.pitchSlew * dtSeconds));
+    }
     return from;
 }
 

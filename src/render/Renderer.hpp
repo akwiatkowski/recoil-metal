@@ -515,7 +515,8 @@ public:
     // never pushed keeps the instances it was uploaded with, because setUnits
     // seeds every ring slot with them; one pushed intermittently would show a
     // frame from three frames ago whenever it is skipped.
-    void setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances) noexcept;
+    void setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances,
+                      std::span<const BoneTransform> secondaryPoses) noexcept;
 
     /// How many unit instances the next draw would actually issue, across every batch.
     ///
@@ -884,6 +885,12 @@ private:
         // flight. Drawing picks a slot by buffer offset, exactly as animation
         // picks a pose, so a moving scene costs one memcpy and no allocation.
         std::size_t instanceCapacity = 0;
+        // Only multi-turret batches append a joint palette after each slot's
+        // instances. Ordinary units and props keep their original 80-byte stride.
+        std::size_t secondaryCount = 0;
+        [[nodiscard]] std::size_t slotBytes(std::size_t capacity) const noexcept {
+            return capacity * (sizeof(UnitInstance) + secondaryCount * sizeof(BoneTransform));
+        }
         TexturePair textures;
         int normals = -1;
         /// Which family's channel layout the fragment shader should read.

@@ -147,7 +147,7 @@ Renderer::Renderer(CA::MetalLayer* layer)
         outlinePipeline_ = makePipeline(device_, library, "outlineVertex", "outlineFragment",
                                         BlendMode::Opaque, kDepthFormat, kHdrFormat, kSceneSamples);
 
-        const std::size_t bytes = kMaxOutlinedUnits * sizeof(UnitInstance) * kMaxFramesInFlight;
+        const std::size_t bytes = kMaxOutlinedUnits * sizeof(std::uint32_t) * kMaxFramesInFlight;
         outlineBuffer_ = device_->newBuffer(bytes, MTL::ResourceStorageModeShared);
         if (outlineBuffer_ == nullptr) {
             throw RendererError{"failed to allocate the selection outline buffer"};
@@ -1354,12 +1354,11 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
             const GpuUnitBatch& batch = unitBatches_[run.batch];
 
             encoder->setVertexBuffer(batch.vertexBuffer, 0, kVertexBufferIndex);
-            encoder->setVertexBuffer(
-                outlineBuffer_,
-                static_cast<NS::UInteger>((instanceSlot_ * kMaxOutlinedUnits
-                                           + run.firstInstance)
-                                          * sizeof(UnitInstance)),
-                kInstanceBufferIndex);
+            encoder->setVertexBuffer(outlineBuffer_,
+                (instanceSlot_ * kMaxOutlinedUnits + run.firstInstance) * sizeof(std::uint32_t),
+                kOutlineIndexBufferIndex);
+            encoder->setVertexBuffer(batch.instanceBuffer,
+                instanceSlot_ * batch.slotBytes(batch.instanceCapacity), kInstanceBufferIndex);
             encoder->setVertexBuffer(batch.boneBuffer, 0, kBoneBufferIndex);
 
             PoseUniforms pose;
@@ -1368,7 +1367,8 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                 static_cast<std::uint32_t>(batch.boneStrideBytes / sizeof(BoneTransform));
             pose.duration = batch.duration;
             pose.time = batch.animationDrivenByInstance ? 0.0f : animationTime_;
-            setAimUniforms(pose, batch.builderAim, batch.turretAim);
+            setAimUniforms(pose, batch.builderAim, batch.turretAim,
+                           batch.instanceCapacity, batch.secondaryCount);
             pose.recoilDistance = batch.recoilDistance;
             pose.telescopeDistance = batch.telescopeDistance;
             pose.unpackOneshot = batch.unpackOneshot ? 1u : 0u;
@@ -1479,11 +1479,8 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
             // This frame's ring slot: an offset, not a rebind. UnitInstance is
             // tightly packed on a 4-byte boundary, so a slot's stride satisfies
             // Apple silicon's buffer-offset alignment.
-            encoder->setVertexBuffer(
-                batch.instanceBuffer,
-                static_cast<NS::UInteger>(instanceSlot_ * batch.instanceCapacity
-                                          * sizeof(UnitInstance)),
-                kInstanceBufferIndex);
+            encoder->setVertexBuffer(batch.instanceBuffer,
+                instanceSlot_ * batch.slotBytes(batch.instanceCapacity), kInstanceBufferIndex);
 
             // The WHOLE keyframe buffer, not one pose's worth. Which pose to
             // read is now decided per instance in the vertex shader, so that a
@@ -1497,7 +1494,8 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                 batch.boneStrideBytes / sizeof(BoneTransform));
             pose.duration = batch.duration;
             // Zero hands the whole decision to the instances — see UnitBatch.
-            setAimUniforms(pose, batch.builderAim, batch.turretAim);
+            setAimUniforms(pose, batch.builderAim, batch.turretAim,
+                           batch.instanceCapacity, batch.secondaryCount);
             pose.recoilDistance = batch.recoilDistance;
             pose.telescopeDistance = batch.telescopeDistance;
             pose.unpackOneshot = batch.unpackOneshot ? 1u : 0u;

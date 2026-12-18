@@ -96,6 +96,7 @@ struct VfsUnit {
 struct TurretRig {
     rm::BuilderAimRig rig;
     std::size_t weapon = 0;
+    rm::SecondaryTurrets secondaryTurrets;
     /// Rack AND telescope subtree flags OR'd together — `kBuilderRecoilBone`
     /// and `kBuilderTelescopeBone` bits. Empty when neither bone resolves.
     std::vector<std::uint32_t> recoilFlags;
@@ -148,8 +149,8 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
 [[nodiscard]] const rm::sca::Animation* loadWalkAnimation(
     UnitScene& scene, const rm::vfs::Vfs& content,
     const rm::unitdef::UnitDef& def, std::string_view meshPath);
-[[nodiscard]] TurretRig resolveTurretRig(const rm::Model& model,
-                                         const rm::unitdef::UnitDef* def);
+
+void resolveMuzzleBones(rm::unitdef::UnitDef& def, const rm::Model& model);
 
 [[nodiscard]] std::optional<rm::unitdef::UnitDef> resolveUnitDef(
     const std::filesystem::path& path, const rm::vfs::AssetSearch& search,

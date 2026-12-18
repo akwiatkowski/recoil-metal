@@ -2263,6 +2263,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     // appeared this tick is in it. `publish` rotates: what was current becomes previous, and
     // the frame loop draws between the two.
     scene.publish(static_cast<rm::TickIndex>(tickIndex) + 1);
+    scene.advanceSecondaryTurrets(static_cast<rm::TickIndex>(tickIndex));
 
     // Five seconds of simulation time: useful attribution without a per-frame log flood.
     if (tracing && tickIndex % static_cast<int>(5 * gAppTickRate.ticksPerSecond()) == 0) {

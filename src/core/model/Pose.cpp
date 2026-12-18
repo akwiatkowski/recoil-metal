@@ -70,6 +70,17 @@ using rm::BoneTransform;
 
 namespace rm {
 
+BoneTransform rotateJoint(const BoneTransform& parent, const std::array<float, 3>& pivot,
+                          const std::array<float, 3>& unitAxis, float angle) noexcept {
+    if (angle == 0.0f) return parent;
+    const float s = std::sin(angle * 0.5f);
+    BoneTransform joint{.rotation = {std::cos(angle * 0.5f), s * unitAxis[0],
+                                     s * unitAxis[1], s * unitAxis[2]}};
+    const auto rotated = rotateByQuaternion(joint.rotation, pivot);
+    for (std::size_t i = 0; i < 3; ++i) joint.translation[i] = pivot[i] - rotated[i];
+    return compose(parent, joint);
+}
+
 std::vector<BoneTransform> restPose(const Model& model) {
     std::vector<BoneTransform> pose;
     pose.reserve(model.bones.size());

@@ -243,7 +243,8 @@ vertex float4 unitShadowVertex(uint vid [[vertex_id]],
     const UnitInstanceIn inst = instances[iid];
 
     const uint poseIndex = poseIndexFor(p, inst.animationPhase);
-    const BoneTransformIn bone = bones[poseIndex * p.boneCount + v.boneIndex];
+    const BoneTransformIn bone = unitBone(bones, instances, iid,
+                                           poseIndex * p.boneCount + v.boneIndex, p);
     // The aim pose too: a barrel slewed onto a target should cast the shadow of
     // where it IS, not where it rested.
     const float3 local = applyBuilderAim(

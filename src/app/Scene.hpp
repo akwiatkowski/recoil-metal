@@ -139,15 +139,14 @@ struct UnitScene {
             const std::size_t batch = batchOf(store.typeAt(id.index));
             if (batch < batches.size()) {
                 const UnitBatch& drawn = batches[batch];
-                if (drawn.turretAim.exists() && drawn.turretWeapon == wi
-                    && drawn.model != nullptr) {
+                const bool primary = drawn.turretAim.exists() && drawn.turretWeapon == wi;
+                if ((primary || weapon.turreted) && drawn.model != nullptr) {
                     const std::string& boneName =
                         second && !weapon.turretDualMuzzleBone.empty()
                             ? weapon.turretDualMuzzleBone
                             : weapon.muzzleBone;
-                    std::uint32_t flags =
-                        second ? rm::kTurretYawBone | rm::kTurretPitch2Bone
-                               : rm::kTurretYawBone | rm::kTurretPitchBone;
+                    std::uint32_t flags = primary ? rm::kTurretYawBone
+                        | (second ? rm::kTurretPitch2Bone : rm::kTurretPitchBone) : 0U;
                     std::size_t muzzleBone = drawn.model->bones.size();
                     if (!boneName.empty()) {
                         for (std::size_t bone = 0; bone < drawn.model->bones.size();
@@ -187,6 +186,12 @@ struct UnitScene {
                     }
                     std::array<float,3> mesh{local[0] * inv, local[1] * inv,
                                              local[2] * inv};
+                    // A secondary barrel may still ride the primary yaw ring.
+                    // Pose its own joints first, just as the vertex shader does.
+                    if (muzzleBone < drawn.secondaryTurrets.boneJoints.size()) {
+                        poseSecondaryMuzzle(mesh, drawn.secondaryTurrets, muzzleBone, id,
+                                            drawnPose != nullptr);
+                    }
                     std::array<float,3> posed =
                         rm::applyBuilderAim(mesh, flags, drawn.turretAim, angles);
                     // The slide, along the aimed barrel: the trunnion posed
@@ -518,7 +523,22 @@ struct UnitScene {
     // rates and returns to rest when work ends, then is forgotten.
     std::unordered_map<rm::UnitIndex, std::array<float, 3>> builderTarget;
     std::unordered_map<rm::UnitIndex, rm::BuilderAimAngles> builderShownAim;
-    /// remains presentation-only and keeps `builderShownAim` above.
+
+    // Secondary aim never feeds the simulation. The two samples follow the
+    // snapshot clock even when a headless match advances without drawing.
+    struct SecondaryAim {
+        rm::BuilderAimAngles previous, current, shown;
+    };
+    struct TurretPoses {
+        rm::sim::UnitId id;
+        std::vector<SecondaryAim> byWeapon;
+    };
+    std::unordered_map<rm::UnitIndex, TurretPoses> secondaryAim;
+    void advanceSecondaryTurrets(rm::TickIndex tick);
+    void gatherSecondaryTurrets(float alpha, std::span<const rm::sim::UnitId> currentUnits);
+    void poseSecondaryMuzzle(std::array<float, 3>& point, const rm::SecondaryTurrets& turrets,
+                             std::size_t bone, rm::sim::UnitId id, bool drawn) const;
+
     /// The drawn recoil slide per slot — one `RecoilSlide` (rack + telescope
     /// channels), each 0 at rest to 1 fully kicked. Kicked by WeaponFired in
     /// advanceMatch, decayed there every tick at the batch's per-channel
@@ -1212,6 +1232,8 @@ struct UnitScene {
         // headless capture's call); anything below it is a frame's fraction of a tick and the
         // shot is extrapolated by it, the way its strip would be.
         gatherProjectileMeshes(alpha < 1.0f ? alpha : 0.0f);
+        gatherSecondaryTurrets(interpolate ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f,
+                               currentUnits);
 
         for (std::size_t batch = 0; batch < batches.size(); ++batch) {
             batches[batch].instances = drawScratch[batch];

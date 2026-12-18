@@ -373,6 +373,14 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
                     batch.turretAim.boneFlags[bone];
             }
         }
+        // The low byte belongs to the primary, arm and recoil. Higher bits
+        // index the instance's secondary joint palette (zero = no joint).
+        const auto& joints = batch.secondaryTurrets.boneJoints;
+        for (std::size_t pose = 0; pose < poseCount; ++pose) {
+            for (std::size_t bone = 0; bone < joints.size(); ++bone) {
+                poses[pose * model.bones.size() + bone].builderFlags |= joints[bone] << 8U;
+            }
+        }
         // The recoil bit ORs in beside the aim bits: a barrel both aims and slides.
         // Sized like the aim flags (empty when the type has no rack); a short flag
         // vector against a longer bone list leaves the tail unflagged, never crashing.
@@ -419,14 +427,21 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
         // a null buffer, and this batch may be the ghost's — or grow its first real unit
         // next frame through setInstances, whose writes are capped by this capacity.
         uploaded.instanceCapacity = std::max<std::size_t>(1, batch.instances.size());
-        const std::size_t instanceBytes = uploaded.instanceCapacity * sizeof(UnitInstance);
+        uploaded.secondaryCount = batch.secondaryTurrets.joints.size();
+        const std::size_t instanceBytes = uploaded.slotBytes(uploaded.instanceCapacity);
         uploaded.instanceBuffer = device_->newBuffer(instanceBytes * kMaxFramesInFlight,
                                                      MTL::ResourceStorageModeShared);
         if (uploaded.instanceBuffer != nullptr && !batch.instances.empty()) {
             auto* slots = static_cast<std::byte*>(uploaded.instanceBuffer->contents());
             const std::size_t filled = batch.instances.size() * sizeof(UnitInstance);
             for (std::size_t slot = 0; slot < kMaxFramesInFlight; ++slot) {
-                std::memcpy(slots + slot * instanceBytes, batch.instances.data(), filled);
+                auto* first = slots + slot * instanceBytes;
+                std::memcpy(first, batch.instances.data(), filled);
+                if (uploaded.secondaryCount != 0) {
+                    std::memcpy(first + uploaded.instanceCapacity * sizeof(UnitInstance),
+                                batch.secondaryPoses.data(),
+                                batch.secondaryPoses.size() * sizeof(BoneTransform));
+                }
             }
         }
         uploaded.indexCount = model.indices.size();
@@ -463,8 +478,8 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
     }
 }
 
-void Renderer::setInstances(std::size_t batchIndex,
-                            std::span<const UnitInstance> instances) noexcept {
+void Renderer::setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances,
+                            std::span<const BoneTransform> secondaryPoses) noexcept {
     if (batchIndex >= batchForSourceIndex_.size()) {
         return;
     }
@@ -485,19 +500,25 @@ void Renderer::setInstances(std::size_t batchIndex,
     // twice.
     if (instances.size() > batch.instanceCapacity) {
         const std::size_t wanted = std::max(instances.size(), batch.instanceCapacity * 2);
-        const std::size_t wantedSlotBytes = wanted * sizeof(UnitInstance);
+        const std::size_t wantedSlotBytes = batch.slotBytes(wanted);
         MTL::Buffer* grown = device_->newBuffer(wantedSlotBytes * kMaxFramesInFlight,
                                                 MTL::ResourceStorageModeShared);
         if (grown != nullptr) {
             // Carry every slot over. A batch that is not pushed on some frame draws whatever
             // its slot holds, so a fresh buffer full of nothing would blink those batches out
             // for one ring's worth of frames.
-            const std::size_t oldSlotBytes = batch.instanceCapacity * sizeof(UnitInstance);
+            const std::size_t oldSlotBytes = batch.slotBytes(batch.instanceCapacity);
+            const std::size_t oldInstances = batch.instanceCapacity * sizeof(UnitInstance);
             const auto* from = static_cast<const std::byte*>(batch.instanceBuffer->contents());
             auto* to = static_cast<std::byte*>(grown->contents());
             for (std::size_t slot = 0; slot < kMaxFramesInFlight; ++slot) {
-                std::memcpy(to + slot * wantedSlotBytes, from + slot * oldSlotBytes,
-                            oldSlotBytes);
+                auto* dst = to + slot * wantedSlotBytes;
+                const auto* src = from + slot * oldSlotBytes;
+                std::memcpy(dst, src, oldInstances);
+                if (batch.secondaryCount != 0) {
+                    std::memcpy(dst + wanted * sizeof(UnitInstance), src + oldInstances,
+                                oldSlotBytes - oldInstances);
+                }
             }
             retiredBuffers_.emplace_back(batch.instanceBuffer, frameCounter_);
             batch.instanceBuffer = grown;
@@ -508,18 +529,23 @@ void Renderer::setInstances(std::size_t batchIndex,
     }
 
     const std::size_t count = std::min(instances.size(), batch.instanceCapacity);
-    const std::size_t slotBytes = batch.instanceCapacity * sizeof(UnitInstance);
+    const std::size_t slotBytes = batch.slotBytes(batch.instanceCapacity);
 
     auto* slots = static_cast<std::byte*>(batch.instanceBuffer->contents());
-    std::memcpy(slots + instanceSlot_ * slotBytes, instances.data(),
-                count * sizeof(UnitInstance));
+    auto* slot = slots + instanceSlot_ * slotBytes;
+    if (count != 0) {
+        std::memcpy(slot, instances.data(), count * sizeof(UnitInstance));
+        if (batch.secondaryCount != 0) {
+            std::memcpy(slot + batch.instanceCapacity * sizeof(UnitInstance),
+                        secondaryPoses.data(), count * batch.secondaryCount * sizeof(BoneTransform));
+        }
+    }
     // Re-stamp the batch's branch: the caller's alpha is always 1 (see above),
     // so the variant would otherwise wash out on the first per-frame write.
     if (batchIndex < unitVariantForSource.size() && unitVariantForSource[batchIndex] != 0) {
         const float stamped =
             1.0f + static_cast<float>(unitVariantForSource[batchIndex]) / 255.0f;
-        auto* first =
-            reinterpret_cast<UnitInstance*>(slots + instanceSlot_ * slotBytes);
+        auto* first = reinterpret_cast<UnitInstance*>(slot);
         for (std::size_t i = 0; i < count; ++i) {
             first[i].teamColour[3] = stamped;
         }
@@ -572,7 +598,7 @@ void Renderer::setSelection(std::span<const SelectionEntry> selected) noexcept {
         return;
     }
 
-    auto* base = static_cast<UnitInstance*>(outlineBuffer_->contents())
+    auto* base = static_cast<std::uint32_t*>(outlineBuffer_->contents())
                  + instanceSlot_ * kMaxOutlinedUnits;
     std::size_t written = 0;
 
@@ -594,11 +620,8 @@ void Renderer::setSelection(std::span<const SelectionEntry> selected) noexcept {
             continue;
         }
 
-        // The instance as the GPU currently has it, so an outline follows a walking
-        // unit rather than where it stood when it was selected.
-        const auto* instances = static_cast<const UnitInstance*>(uploaded.instanceBuffer->contents())
-                                + instanceSlot_ * uploaded.instanceCapacity;
-        base[written] = instances[entry.instance];
+        // Index the same instance and palette row as the visible draw.
+        base[written] = static_cast<std::uint32_t>(entry.instance);
 
         if (!outlineRuns_.empty() && outlineRuns_.back().batch == batch
             && outlineRuns_.back().firstInstance + outlineRuns_.back().instanceCount == written) {

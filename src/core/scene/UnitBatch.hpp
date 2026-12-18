@@ -69,6 +69,25 @@ struct TexturePair {
         return 0;
     }
 }
+/// Only joints not already driven by the primary mount. One joint per physical
+/// axis, even when several weapon labels name the same ring or trunnion.
+struct SecondaryTurrets {
+    struct Mount {
+        std::size_t weapon;
+        std::size_t yawOwner;
+        BuilderAimRig rig;
+    };
+    struct Joint {
+        std::size_t mount;
+        std::uint32_t axis;
+        std::uint32_t parent;
+    };
+    std::vector<Mount> mounts;
+    std::vector<Joint> joints;
+    /// One-based into joints; zero means this bone has no secondary motion.
+    std::vector<std::uint32_t> boneJoints;
+};
+
 // One model and the instances to draw it at — the unit of work a renderer
 // takes. Neither the model nor the instances are owned: they belong to whoever
 // loaded them and must outlive the upload call, which is the only thing that
@@ -125,6 +144,9 @@ struct UnitBatch {
     BuilderAimRig turretAim;
     /// Index into the type's weapons of the resolved turret, for reading its live target.
     std::size_t turretWeapon = 0;
+    SecondaryTurrets secondaryTurrets;
+    /// One row per drawn instance in instance order, one transform per joint.
+    std::vector<BoneTransform> secondaryPoses;
 
     /// Recoil slide for the primary weapon: subtree flags OR'd into the bone
     /// buffer (rack AND telescope bits), SIGNED travel in elmos (negative =

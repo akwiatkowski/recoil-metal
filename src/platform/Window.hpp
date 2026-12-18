@@ -122,7 +122,8 @@ public:
     /// Replaces one batch's instances for this frame. See Renderer::setInstances.
     /// Only meaningful from inside an onFrame callback, which is the only point
     /// at which a ring slot is open for writing.
-    void setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances);
+    void setInstances(std::size_t batchIndex, std::span<const UnitInstance> instances,
+                      std::span<const BoneTransform> secondaryPoses);
 
     // Called once per displayed frame, before the scene is encoded, with the
     // seconds elapsed since the previous frame. This is the app's opportunity
