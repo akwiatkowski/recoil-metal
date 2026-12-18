@@ -613,195 +613,67 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
     return float4(albedo * (light + blast) + specular, 1.0);
 }
 
-// SHIELD SHELLS, from `effects/mesh.fx`'s per-faction shield shaders.
-// Retail draws a shield as a SECOND pass over the unit: the opaque hull first,
-// then an electricity shell at a 0.05 offset (PhaseShield techniques,
-// mesh.fx:5805-5958). Here the same idea is one fragment on the unit's own
-// geometry — the offset becomes a view-facing lift in `shieldVertex` —
-// because there is no second-pass plumbing yet (see the gap note at the end).
+// Spherical energy shields. A camera-facing quad bounds the tangent cone;
+// ray/sphere intersection supplies the true surface depth, even at the rim.
+// Geometry: PBRT v4 §6.2.2 (spheres). All distances are world elmos.
+struct ShieldIn {
+    packed_float3 centre;
+    float radius;
+};
 struct ShieldOut {
     float4 position [[position]];
-    float2 uv;
-    float3 world;
-    float3 normal;
-    float health;   // 0..1, the shield's remaining fraction
-    float seconds;  // animation clock, retail `time`/`material.x`
-    uint kind;      // 0 UEF, 1 Cybran, 2 Aeon, 3 Seraphim
+    float3 ray;
+    float3 centre [[flat]];
+    float radius [[flat]];
 };
 
-// Lifts the shell toward the viewer so it floats just off the hull — retail's
-// 0.05 pass offset (mesh.fx:5805-5958) without a second draw. In NDC so the
-// gap is constant on screen: `clip.z += 0.05 * clip.w` pushes depth away,
-// matching a shell drawn slightly proud of the surface.
-vertex ShieldOut shieldVertex(uint vid [[vertex_id]],
-                              uint iid [[instance_id]],
-                              const device UnitVertexIn* vertices [[buffer(0)]],
-                              constant Uniforms& u [[buffer(1)]],
-                              const device UnitInstanceIn* instances [[buffer(2)]],
-                              const device BoneTransformIn* bones [[buffer(3)]],
-                              constant PoseUniforms& p [[buffer(4)]],
-                              constant float4& shieldParams [[buffer(5)]]) {
-    const UnitVertexIn v = vertices[vid];
-    const UnitInstanceIn inst = instances[iid];
-    const uint poseIndex = poseIndexFor(p, inst.animationPhase);
-    const BoneTransformIn bone = bones[poseIndex * p.boneCount + v.boneIndex];
-    const float4 boneRotation = float4(bone.rotation);
-    const float3 local = applyBuilderAim(
-        rotateBy(boneRotation, float3(v.position)) + float3(bone.translation), bone, inst, p);
-    const float3 world = unitOrient(local, inst) * inst.scale + float3(inst.position);
+vertex ShieldOut shieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                              constant ShieldIn* shields [[buffer(0)]],
+                              constant Uniforms& u [[buffer(1)]]) {
+    const ShieldIn shield = shields[iid];
     ShieldOut out;
-    float4 clip = u.viewProjection * float4(world, 1.0);
-    clip.z += 0.05 * clip.w;
-    out.position = clip;
-    out.uv = float2(v.uv.x, 1.0 - v.uv.y);
-    out.world = world;
-    out.normal = unitOrient(
-        applyBuilderAimNormal(rotateBy(boneRotation, float3(v.normal)), bone, inst, p), inst);
-    out.health = shieldParams.x;
-    out.seconds = shieldParams.y;
-    out.kind = uint(shieldParams.z);
+    out.centre = float3(shield.centre) - u.cameraPosition;
+    out.radius = shield.radius;
+    const float2 corner = float2(vid & 1u, vid >> 1u) * 2.0 - 1.0;
+    const float d2 = dot(out.centre, out.centre);
+    const float r2 = shield.radius * shield.radius;
+    if (d2 <= r2) {
+        // Inside a shield there is no tangent; intersect the far surface.
+        out.position = float4(corner, 0, 1);
+        const float4 world = u.inverseViewProjection * float4(corner, 0.5, 1);
+        out.ray = world.xyz / world.w - u.cameraPosition;
+    } else {
+        const float3 forward = normalize(out.centre);
+        // Keep the basis well conditioned for a directly overhead camera.
+        const float3 up = abs(forward.y) < 0.99 ? float3(0,1,0) : float3(1,0,0);
+        const float3 right = normalize(cross(forward, up));
+        const float extent = shield.radius * sqrt(d2 / (d2 - r2));
+        out.ray = out.centre + extent * (corner.x * right + corner.y * cross(right, forward));
+        out.position = u.viewProjection * float4(u.cameraPosition + out.ray, 1);
+        out.position.z = 0; // the fragment writes the actual depth
+    }
     return out;
 }
 
-// The four faction shells. Each branch is its retail PS verbatim in structure;
-// `in.seconds` stands in for retail's per-shield `material.x` clock.
-// Sampler inputs reuse the unit's own textures (albedo/specular): retail reads
-// SEPARATE shield maps, so these are the closest bound analogues until shield
-// textures upload.
-fragment float4 shieldFragment(ShieldOut in [[stage_in]],
-                               constant Uniforms& u [[buffer(1)]],
-                               texture2d<float> albedoTex [[texture(0)]],
-                               texture2d<float> specTex [[texture(1)]],
-                               sampler texSampler [[sampler(0)]]) {
-    // UEF ShieldPS (mesh.fx:3076-3118): normal-modulated blue shell whose
-    // alpha picks from a decision tree over (spec.g vs albedo.r, spec.b vs
-    // albedo.g, …), reddening as `material.y` (health) drops (mesh.fx:3111),
-    // masked by `colorMask.a` against sphere-UV pinching (mesh.fx:3116).
-    if (in.kind == 0u) {
-        const float4 colorMask = albedoTex.sample(texSampler, in.uv);
-        const float4 albedo = albedoTex.sample(texSampler, in.uv);
-        const float3 nrm =
-            specTex.sample(texSampler, in.uv).gaa * 2.0 - 1.0;
-        const float nz = sqrt(saturate(1.0 - nrm.x * nrm.x - nrm.y * nrm.y));
-        const float3 spec = specTex.sample(texSampler, in.uv).rgb;
-        float4 colour = float4(albedo.r * nrm.x + albedo.g * nrm.y
-                                   + albedo.r * nz + 0.0,
-                               albedo.r * nrm.x + albedo.g * nrm.y
-                                   + albedo.g * nz + 0.0,
-                               albedo.r * nrm.x + albedo.g * nrm.y
-                                   + albedo.r * nz + 0.25,
-                               1.0);
-        const float pulse = sin(fract(0.01 * in.seconds) * 3.14);
-        const float pulse6 = sin(fract(0.06 * in.seconds) * 3.14);
-        if (spec.g <= albedo.r) {
-            if (spec.b >= albedo.g) {
-                colour.a = (colour.b >= nz) ? 0.12 : mix(0.05, 0.0, pulse);
-            } else {
-                colour.a = (nz >= albedo.r) ? 0.2 : mix(0.01, 0.1, pulse);
-            }
-        } else {
-            if (spec.r >= albedo.r) {
-                colour.a = (spec.b >= albedo.r) ? 0.025 : 0.1;
-            } else {
-                colour.a = (spec.g >= albedo.g) ? 0.02 : mix(0.37, 0.46, pulse);
-            }
-        }
-        colour.rgb += float3(0.0, 0.0, 0.15);
-        float4 mod1 = mix(float4(0.5, 0.0, 0.0, 0.05), colour, 0.5);
-        mod1 = mix(colour, mod1 + colour, pulse6);
-        colour = mix(mod1, colour, in.health);
-        colour += colorMask.b * 0.95;
-        colour.a *= colorMask.a;
-        return colour;
-    }
-    // CYBRAN ShieldCybranPS (mesh.fx:3145-3190, default alpha 0.17/0.24 per
-    // technique): colour-wackiness over two albedo and two specular taps,
-    // health-lerped from near-black red (mesh.fx:3170), floored to
-    // (0.15,0.15,0.3) when the sum dies (mesh.fx:3181).
-    if (in.kind == 1u) {
-        const float4 albedo = albedoTex.sample(texSampler, in.uv);
-        const float3 spec = specTex.sample(texSampler, in.uv).rgb;
-        const float3 color4 =
-            ((albedo.g - spec.b) * spec.b) * albedo.a;
-        const float3 color2 = albedo.b * spec.g * 3.0;
-        const float3 color3 = spec.g * albedo.a;
-        float3 final = float3(0.05, 0.0, 0.3) + color4 - color2 * color3;
-        float3 mod1 = mix(float3(0.2, 0.0, 0.0), final, 0.5);
-        mod1 = mix(final, (mod1 - final) + (color4 + mod1),
-                   sin(fract(0.06 * in.seconds) * 3.14));
-        final = mix(mod1, final, in.health);
-        final += (albedo.r + albedo.r) * 0.1;
-        final -= 1.0 - albedo.a;
-        const float clradd = final.r + final.g + final.b;
-        if (clradd < 0.1) {
-            final = float3(0.15, 0.15, 0.3);
-        } else if (clradd > 0.1 && clradd < 0.2) {
-            final = spec.b;
-        }
-        final += (albedo.r + albedo.r) * float3(0.0, 0.0, 0.3);
-        const float alpha = 0.17 + (albedo.r + albedo.r) * 0.2;
-        return float4(final, alpha);
-    }
-    // AEON ShieldAeonPS (mesh.fx:3210-3243, alpha 0.5 per technique):
-    // phong-plus-environment magic scaled by two pulsing specular layers,
-    // health-lerped from pale red (mesh.fx:3238).
-    if (in.kind == 2u) {
-        const float4 albedo = albedoTex.sample(texSampler, in.uv);
-        const float3 spec = specTex.sample(texSampler, in.uv).rgb;
-        const float3 N = normalize(in.normal);
-        const float3 V = normalize(u.cameraPosition - in.world);
-        const float phong =
-            saturate(dot(reflect(-V, N), V)) * 0.6;
-        const float3 env =
-            albedoTex.sample(texSampler, reflect(-V, N).xy * 0.5 + 0.5).rgb;
-        const float3 color1 = phong + env - albedo.ggg;
-        const float3 color2 =
-            spec.rrr * mix(0.6, 1.3, sin(fract(0.015 * in.seconds) * 3.14));
-        const float3 color3 =
-            spec.rrr * mix(2.0, 2.2, sin(fract(0.0045 * in.seconds) * 3.14));
-        float3 final = (color1 * color2) * color3;
-        final = (final * N) * 0.65 + final;
-        final = final * env * albedo.a;
-        const float3 mod1 = mix(float3(0.7, 0.3, 0.3), final, 0.9);
-        final = mix(mod1, final, in.health);
-        const float alpha =
-            0.707 * ((env.r + env.g + env.b) * 0.25) + albedo.b * 0.5;
-        return float4(mix(mod1, final, in.health), alpha);
-    }
-    // SERAPHIM ShieldSeraphimPS (mesh.fx:3260-3304, additive): a dome whose
-    // blue tint falls off as `dp*dp` from the world-up axis (mesh.fx:3302)
-    // and whose alpha fades near the crown past `t = 0.753` (mesh.fx:3285-3299).
-    // QUIRK REPRODUCED: `normal_pixel.g - 0.5` (mesh.fx:3277) and
-    // `dp = |cos(dot(up, N))|` (mesh.fx:3279) are kept as written.
-    const float3 N = normalize(in.normal);
-    const float4 normalPixel = specTex.sample(texSampler, in.uv);
-    const float4 uvAddr = specTex.sample(texSampler, in.uv);
-    const float4 spec = specTex.sample(texSampler, in.uv + uvAddr.rb * 0.1);
-    float m = abs(normalPixel.g - 0.5);
-    const float dp = abs(dot(float3(0.0, 1.0, 0.0), N));
-    const float t = abs(dot(float3(0.0, 1.0, 0.0), normalize(in.normal)));
-    const float cutoff = 0.753;
-    if (t >= cutoff) {
-        m = 1.0 - 0.7 * (t - cutoff) / (1.0 - cutoff);
-    } else {
-        m = 1.0;
-    }
-    const float dp2 = abs(dot(normalize(u.cameraPosition - in.world), N));
-    const float maxB = 0.453;
-    const float channel = maxB - clamp(1.0 - dp, 0.0, maxB);
-    const float alpha = m * (dp2 * 0.3 + channel) * 1.75;
-    return float4(0.425 * dp * dp * spec.r, 0.76274 * dp * dp * spec.g,
-                  1.0 * dp * dp * spec.b, alpha);
-
-// PIPELINE GAP (shields not yet drawn): `shieldVertex`/`shieldFragment` compile
-// with the library, which proves the equations, but no pipeline binds them.
-// To draw: (1) a `shieldPipeline_` (additive for Seraphim, StraightAlpha for
-// the rest) built in Renderer.mm beside `unitPipeline_`; (2) shield-texture
-// uploads (retail reads dedicated albedo/specular shield maps, not the unit's
-// pair); (3) per-shield health + clock uniforms (`shieldParams`: health,
-// seconds, kind) fed from the sim's shield state, which has no renderer
-// plumbing yet; (4) a second draw per shielded batch AFTER the hull (retail's
-// 2-pass structure) — all in Renderer.mm/FxRenderer scope, outside this slice.
+struct ShieldPixel {
+    float4 colour [[color(0)]];
+    float depth [[depth(any)]];
+};
+fragment ShieldPixel shieldFragment(ShieldOut in [[stage_in]], constant Uniforms& u [[buffer(1)]]) {
+    const float3 ray = normalize(in.ray);
+    const float along = dot(in.centre, ray);
+    const float3 closest = ray * along - in.centre;
+    const float height2 = in.radius * in.radius - dot(closest, closest);
+    // One screen pixel of coverage at the limb, independent of zoom.
+    const float coverage = saturate(height2 / max(fwidth(height2), 1e-6) + 0.5);
+    if (coverage <= 0) discard_fragment();
+    const float halfChord = sqrt(max(height2, 0.0));
+    const float t = along > halfChord ? along - halfChord : along + halfChord;
+    if (t <= 0) discard_fragment();
+    const float4 clip = u.viewProjection * float4(u.cameraPosition + ray * t, 1);
+    // A single, low-opacity layer keeps units visible under overlapping domes.
+    const float4 tint = float4(0.20, 0.75, 1.0, 0.12 * coverage);
+    return ShieldPixel{tint, clip.z / clip.w};
 }
 )MSL";
 

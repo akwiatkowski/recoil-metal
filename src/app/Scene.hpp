@@ -19,6 +19,7 @@
 #include "core/data/MoveDef.hpp"
 #include "core/data/Roster.hpp"
 #include "core/scene/GroundDecals.hpp"
+#include "core/scene/ShieldVisuals.hpp"
 #include "core/scene/WeaponVisuals.hpp"
 #include "core/scene/CombatEffects.hpp"
 #include "core/scene/ProjectileTrails.hpp"
@@ -527,7 +528,7 @@ struct UnitScene {
     std::vector<rm::DrawUnit> drawUnits;
 
     /// Active ordinary bubbles, rebuilt beside the interpolated unit instances each frame.
-    std::vector<rm::DecalVertex> shieldScratch;
+    std::vector<rm::ShieldInstance> shieldScratch;
 
     /// Whether to interpolate at all. `--no-interpolate` turns it off, which is what a golden
     /// screenshot wants: a capture of tick N should be tick N rather than a blend that depends
@@ -1247,11 +1248,7 @@ struct UnitScene {
             const rm::DrawUnit& unit = drawUnits[i];
             const std::size_t batch = draw.batch;
             if (draw.shieldRadius > 0.0f) {
-                // Same cyan as the shield HUD, with calibrated low alpha so overlapping
-                // shells remain readable without hiding the battle underneath.
-                rm::appendShieldSphere(shieldScratch, draw.shieldCentre,
-                                       draw.shieldRadius,
-                                       {{0.2f, 0.75f, 1.0f, 0.12f}});
+                shieldScratch.push_back({draw.shieldCentre, draw.shieldRadius});
             }
             // Still keyed by SLOT, because that is what selection and picking name a
             // unit by, and a snapshot entry carries the id it came from.

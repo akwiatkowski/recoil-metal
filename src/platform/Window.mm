@@ -774,6 +774,10 @@ bool Window::stratumNormalsEnabled() const {
     return impl_->renderer->stratumNormalsEnabled();
 }
 
+void Window::setShields(std::span<const ShieldInstance> shields) {
+    impl_->renderer->setShields(shields);
+}
+
 void Window::setGroundDecals(std::span<const DecalVertex> vertices) {
     impl_->renderer->setGroundDecals(vertices);
 }

@@ -206,10 +206,7 @@ void composeHeadlessInterface(rm::Renderer& renderer, const Session& session,
                                           kOrderMarkerColour, /*age=*/0.0f);
                 }
 
-                // Interface decals are load-bearing; shield shells are presentation and may be
-                // truncated by the renderer's fixed frame buffer only after the UI is complete.
-                vertices.insert(vertices.end(), units.shieldScratch.begin(),
-                                units.shieldScratch.end());
+                renderer.setShields(units.shieldScratch);
 
                 renderer.setGroundDecals(vertices);
                 renderer.setSelection(captured);

@@ -54,33 +54,29 @@ constexpr std::array<float, 4> kWhite{{1.0f, 1.0f, 1.0f, 1.0f}};
 
 } // namespace
 
-TEST_CASE("a shield sphere is closed triangle geometry at the requested radius") {
-    const std::array<float, 3> centre{{100.0f, 40.0f, 200.0f}};
-    const std::array<float, 4> cyan{{0.2f, 0.75f, 1.0f, 0.12f}};
-    constexpr float radius = 80.0f;
-
-    std::vector<DecalVertex> out;
-    rm::appendShieldSphere(out, centre, radius, cyan);
-
-    REQUIRE(out.size() == rm::shieldSphereVertexCount());
-    REQUIRE(out.size() % 3u == 0u);
-    for (const DecalVertex& vertex : out) {
-        const float dx = vertex.position[0] - centre[0];
-        const float dy = vertex.position[1] - centre[1];
-        const float dz = vertex.position[2] - centre[2];
-        CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) == Approx(radius).margin(1e-3));
-        CHECK(vertex.colour == cyan);
-    }
-}
-
-TEST_CASE("a shield sphere appends and rejects a non-positive radius") {
-    std::vector<DecalVertex> out(3);
-    rm::appendShieldSphere(out, {{0.0f, 0.0f, 0.0f}}, 0.0f, kWhite);
-    rm::appendShieldSphere(out, {{0.0f, 0.0f, 0.0f}}, -1.0f, kWhite);
-    CHECK(out.size() == 3);
-
-    rm::appendShieldSphere(out, {{0.0f, 0.0f, 0.0f}}, 1.0f, kWhite);
-    CHECK(out.size() == 3u + rm::shieldSphereVertexCount());
+TEST_CASE("shield instances follow interpolated centres and disappear when switched off", "[shield-draw]") {
+    rm::app::UnitScene scene;
+    auto& def = scene.definitions.emplace_back();
+    def.shield.maximum = rm::sim::Mag::fromInt(100);
+    def.shield.radiusElmos = rm::sim::Fx::fromInt(80);
+    def.shield.verticalOffsetElmos = rm::sim::Fx::fromInt(4);
+    const auto type = scene.catalog.add(&def);
+    scene.batches.emplace_back();
+    scene.setBatchForType(type, 0);
+    const auto id = scene.store.spawn({.type = type, .health = rm::sim::initialHealth(
+        rm::sim::Mag::fromInt(200), def.shield.maximum)});
+    scene.publish(1);
+    scene.store.transforms()[id.index].x = rm::sim::Fx::fromInt(20);
+    scene.publish(2);
+    scene.gatherForDrawing(0.5f);
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch[0].centre[0] == Approx(10));
+    CHECK(scene.shieldScratch[0].centre[1] == Approx(4));
+    CHECK(scene.shieldScratch[0].radius == Approx(80));
+    scene.store.health()[id.index].shield.current = {};
+    scene.publish(3);
+    scene.gatherForDrawing();
+    CHECK(scene.shieldScratch.empty());
 }
 
 TEST_CASE("a ring is two triangles per segment and nothing else") {

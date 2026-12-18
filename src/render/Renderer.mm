@@ -140,6 +140,8 @@ Renderer::Renderer(CA::MetalLayer* layer)
     // terrain it marks.
     decalPipeline_ = makePipeline(device_, library, "decalVertex", "decalFragment",
                                   BlendMode::StraightAlpha, kDepthFormat, kHdrFormat, kSceneSamples);
+    shieldPipeline_ = makePipeline(device_, library, "shieldVertex", "shieldFragment",
+                                   BlendMode::StraightAlpha, kDepthFormat, kHdrFormat, kSceneSamples);
     // The selection outline. Front faces culled and no depth write: what shows is the
     // shell's far side, and only where it survives the depth test against the unit
     // that has already been drawn — which is exactly the silhouette.
@@ -478,6 +480,7 @@ Renderer::~Renderer() {
     if (fontSampler_ != nullptr) fontSampler_->release();
     if (uiBuffer_ != nullptr) uiBuffer_->release();
     if (decalPipeline_ != nullptr) decalPipeline_->release();
+    if (shieldPipeline_) shieldPipeline_->release();
     if (sceneColour_ != nullptr) sceneColour_->release();
     if (aoB_ != nullptr) aoB_->release();
     if (aoA_ != nullptr) aoA_->release();
@@ -555,6 +558,7 @@ void Renderer::beginFrame() noexcept {
     // here means the only way to get that wrong is to push rings before
     // beginFrame, which the header forbids.
     decalVertexCount_ = 0;
+    shields_ = {};
 }
 
 MTL::Texture* Renderer::uploadTexture(const dds::Texture& texture, const char* what, bool srgb) {
@@ -1748,6 +1752,25 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
                                                batch.indexBuffer,
                                                /*indexBufferOffset=*/0, NS::UInteger{1});
             }
+        }
+    }
+
+    if (!shields_.empty() && override == nullptr) {
+        encoder->setRenderPipelineState(shieldPipeline_);
+        encoder->setDepthStencilState(decalDepthState_);
+        encoder->setCullMode(MTL::CullModeNone);
+        encoder->setVertexBytes(&uniforms, sizeof(uniforms), kUniformBufferIndex);
+        encoder->setFragmentBytes(&uniforms, sizeof(uniforms), kUniformBufferIndex);
+        // Metal's setVertexBytes limit is 4 KiB. Chunking keeps every dome
+        // visible without reserving or truncating a fixed-size mesh buffer.
+        constexpr std::size_t perDraw = 4096 / sizeof(ShieldInstance);
+        auto pending = shields_;
+        while (!pending.empty()) {
+            const auto group = pending.first(std::min(pending.size(), perDraw));
+            encoder->setVertexBytes(group.data(), group.size_bytes(), kVertexBufferIndex);
+            encoder->drawPrimitives(MTL::PrimitiveTypeTriangleStrip, NS::UInteger{0},
+                                    NS::UInteger{4}, static_cast<NS::UInteger>(group.size()));
+            pending = pending.subspan(group.size());
         }
     }
 

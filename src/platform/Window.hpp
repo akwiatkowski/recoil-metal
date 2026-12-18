@@ -268,6 +268,7 @@ public:
     /// This frame's selection rings. See Renderer::setGroundDecals. Like
     /// setInstances, only meaningful from inside an onFrame callback.
     void setGroundDecals(std::span<const DecalVertex> vertices);
+    void setShields(std::span<const ShieldInstance> shields);
 
     /// The build ghost — the armed blueprint's silhouette at the cursor. See
     /// Renderer::setGhost; sticky until cleared, unlike the per-frame lists.

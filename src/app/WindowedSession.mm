@@ -3272,18 +3272,11 @@ int runWindowed(const Session& session) {
             // The pads under the sites and the streams feeding them. Into the SAME two lists
             // the rest of the frame's effects use — a build stream is a line of motes and a pad
             // is a ring, and both already have a pass.
-            //
-            // Before the shields for the reason the shields are last: if the fixed decal
-            // buffer fills, a pad marking work in progress is worth more than a distant dome.
             rm::app::appendConstructionEffects(decalVertices, iconScratch, units, map->field,
                                                matchSeconds);
             window.setParticles(iconScratch);
 
-            // Preserve all gameplay UI when the renderer's fixed decal buffer fills. Domes are
-            // deliberately last: losing distant shield shells is preferable to losing a build
-            // ghost, selection ring, route, or refused-order marker.
-            decalVertices.insert(decalVertices.end(), units.shieldScratch.begin(),
-                                 units.shieldScratch.end());
+            window.setShields(units.shieldScratch);
 
             window.setGroundDecals(decalVertices);
             // ...and an outline around each selected unit, which is what a ring

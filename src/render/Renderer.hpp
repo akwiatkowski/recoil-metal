@@ -9,6 +9,7 @@
 #include "core/model/Pose.hpp"
 #include "core/scene/GroundDecals.hpp"
 #include "core/scene/Particles.hpp"
+#include "core/scene/ShieldVisuals.hpp"
 #include "core/scene/WeaponVisuals.hpp"
 #include "core/scene/PropBatch.hpp"
 #include "core/scene/Selection.hpp"
@@ -312,6 +313,9 @@ public:
     // buffer, which cannot be resized while the GPU may be reading it. That is
     // roughly 300 units selected at once.
     void setGroundDecals(std::span<const DecalVertex> vertices) noexcept;
+
+    /// Borrow the scene's per-frame instances until encodeScene copies them into Metal.
+    void setShields(std::span<const ShieldInstance> shields) noexcept { shields_ = shields; }
 
     // Which units are selected, for this frame.
     //
@@ -1146,6 +1150,9 @@ private:
     MTL::DepthStencilState* decalDepthState_ = nullptr;  // owned
     MTL::Buffer* decalBuffer_ = nullptr;                 // owned
     std::size_t decalVertexCount_ = 0;
+
+    MTL::RenderPipelineState* shieldPipeline_ = nullptr;
+    std::span<const ShieldInstance> shields_;
 
     OrbitCamera camera_;
 
