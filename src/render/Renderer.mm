@@ -166,7 +166,20 @@ Renderer::Renderer(CA::MetalLayer* layer)
     modulatedParticlePipelines_[1] = makePipeline(device_, library, "particleVertex", "particleFragment",
                                                  BlendMode::Modulate2xInverse, kDepthFormat,
                                                  kHdrFormat, kSceneSamples);
+
+    auto* resolve = library->newFunction(NS::String::string("resolveScene", NS::UTF8StringEncoding));
+    auto* tile = MTL::TileRenderPipelineDescriptor::alloc()->init();
+    tile->setTileFunction(resolve);
+    tile->setRasterSampleCount(kSceneSamples);
+    tile->setThreadgroupSizeMatchesTileSize(true);
+    tile->colorAttachments()->object(0)->setPixelFormat(kHdrFormat);
+    resolvePipeline_ = device_->newRenderPipelineState(tile, MTL::PipelineOptionNone, nullptr, &error);
+    tile->release();
+    resolve->release();
     library->release();
+    if (resolvePipeline_ == nullptr) {
+        throwMetalError("failed to create HDR resolve pipeline", error);
+    }
 
     // Two immutable kernels, one selected per frame. Only one is ever encoded, and both work
     // on the same quarter-resolution pair. At quarter scale these are roughly 14 px and 7 px
@@ -230,7 +243,7 @@ Renderer::Renderer(CA::MetalLayer* layer)
         descriptor->setPixelFormat(kHdrFormat);
         descriptor->setWidth(kReflectionWidth);
         descriptor->setHeight(kReflectionHeight);
-        descriptor->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
+        descriptor->setUsage(MTL::TextureUsageShaderWrite | MTL::TextureUsageShaderRead);
         descriptor->setStorageMode(MTL::StorageModePrivate);
         reflectionColour_ = device_->newTexture(descriptor);
 
@@ -470,6 +483,7 @@ Renderer::~Renderer() {
     if (minimapFogPipeline_ != nullptr) minimapFogPipeline_->release();
     if (glassPipeline_ != nullptr) glassPipeline_->release();
     if (composePipeline_ != nullptr) composePipeline_->release();
+    resolvePipeline_->release();
     if (aoPipeline_ != nullptr) aoPipeline_->release();
     if (thresholdPipeline_ != nullptr) thresholdPipeline_->release();
     if (downsamplePipeline_ != nullptr) downsamplePipeline_->release();
@@ -869,10 +883,7 @@ void Renderer::ensureSceneColour(unsigned int width, unsigned int height) noexce
 
     MTL::TextureDescriptor* descriptor = MTL::TextureDescriptor::texture2DDescriptor(
         kHdrFormat, width, height, /*mipmapped=*/false);
-    // ShaderRead to sample it, and RenderTarget because a blit destination that
-    // shares the WORLD's format wants the same usage set — Metal validates the
-    // pair rather than inferring it.
-    descriptor->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
+    descriptor->setUsage(MTL::TextureUsageShaderWrite | MTL::TextureUsageShaderRead);
     descriptor->setStorageMode(MTL::StorageModePrivate);
     // NOT released: texture2DDescriptor is a class factory method, so what it
     // returns is autoreleased (+0). Releasing it here is an over-release, and it
@@ -917,13 +928,13 @@ void Renderer::ensureBackdropTextures(unsigned int width, unsigned int height) n
     // ever saw it. The blur pair inherits the format — blur wants linear too.
     MTL::TextureDescriptor* descriptor = MTL::TextureDescriptor::texture2DDescriptor(
         MTL::PixelFormatRGBA16Float, width, height, /*mipmapped=*/false);
-    descriptor->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
+    descriptor->setUsage(MTL::TextureUsageShaderWrite | MTL::TextureUsageShaderRead);
     descriptor->setStorageMode(MTL::StorageModePrivate);
     worldColour_ = device_->newTexture(descriptor);
 
     // The 4x sources worldColour_ and depthTexture_ resolve from (#15503).
-    // RenderTarget only — the resolve writes them, nothing samples them — and
-    // private, because the CPU never reads a multisample buffer.
+    // The tile shader reads colour in place. Only a pass split needs to
+    // write the multisample attachments out to memory.
     auto* msaa = MTL::TextureDescriptor::alloc()->init();
     msaa->setTextureType(MTL::TextureType::TextureType2DMultisample);
     msaa->setSampleCount(kSceneSamples);
@@ -973,18 +984,11 @@ void Renderer::encodeFrame(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     MTL::RenderPassDescriptor* worldPass = MTL::RenderPassDescriptor::alloc()->init();
     auto* worldColor = worldPass->colorAttachments()->object(0);
     worldColor->setTexture(worldMsaaColour_);
-    worldColor->setResolveTexture(worldColour_);
     worldColor->setLoadAction(MTL::LoadAction::LoadActionClear);
-    worldColor->setStoreAction(MTL::StoreAction::StoreActionMultisampleResolve);
     worldColor->setClearColor(MTL::ClearColor::Make(kSkyR, kSkyG, kSkyB, 1.0));
     auto* worldDepth = worldPass->depthAttachment();
     worldDepth->setTexture(worldMsaaDepth_);
-    worldDepth->setResolveTexture(depthTexture_);
     worldDepth->setLoadAction(MTL::LoadAction::LoadActionClear);
-    // Resolve, not DontCare: the AO pass below samples the resolved depth. The
-    // default Sample0 filter picks one subsample — any of the four is a valid
-    // surface depth, and a fixed choice keeps the AO input stable frame to frame.
-    worldDepth->setStoreAction(MTL::StoreAction::StoreActionMultisampleResolve);
     worldDepth->setClearDepth(1.0);
     encodeScene(commandBuffer, worldPass, width, height, nullptr, false);
 
@@ -1139,32 +1143,21 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     }
     const bool grabbing = grabScene && sceneColour_ != nullptr;
 
-    MTL::Texture* colourTarget = pass->colorAttachments()->object(0)->texture();
-    // A multisample attachment changes what "store" means at every split:
-    // the multisample data must persist for the resumed pass AND resolve into
-    // the single-sample target the blit reads.
-    const bool multisampled =
-        colourTarget != nullptr
-        && colourTarget->textureType() == MTL::TextureType::TextureType2DMultisample;
-
-    if (grabbing) {
-        // The split costs exactly this: the colour attachment has to be written
-        // out so it can be copied, and the depth attachment has to be written out
-        // so the water can still depth-test against the terrain when the pass
-        // resumes. On a tile-based GPU both are writebacks that the single-pass
-        // version never performs, which is the whole price of the offset.
+    // Only a split needs the individual samples again. The final world pass
+    // resolves depth with Metal's Sample0 filter for AO; the mirror discards it.
+    const auto beginPass = [&](bool willResume) {
         pass->colorAttachments()->object(0)->setStoreAction(
-            multisampled ? MTL::StoreAction::StoreActionStoreAndMultisampleResolve
-                         : MTL::StoreAction::StoreActionStore);
-        if (pass->depthAttachment()->texture() != nullptr) {
-            // Resolving here also seeds the AO input with the pre-water depth —
-            // the same content the single-sample store left in place.
-            pass->depthAttachment()->setStoreAction(
-                multisampled ? MTL::StoreAction::StoreActionStoreAndMultisampleResolve
-                             : MTL::StoreAction::StoreActionStore);
+            willResume ? MTL::StoreActionStore : MTL::StoreActionDontCare);
+        auto* depth = pass->depthAttachment();
+        if (willResume) {
+            depth->setStoreAction(MTL::StoreActionStore);
+        } else if (override == nullptr) {
+            depth->setResolveTexture(depthTexture_);
+            depth->setStoreAction(MTL::StoreActionMultisampleResolve);
         }
-    }
-    MTL::RenderCommandEncoder* encoder = commandBuffer->renderCommandEncoder(pass);
+        return commandBuffer->renderCommandEncoder(pass);
+    };
+    MTL::RenderCommandEncoder* encoder = beginPass(grabbing);
 
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
 
@@ -1774,7 +1767,7 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     // pass renders at a quarter resolution into a texture the water then samples
     // through a wave normal, so what arrives is a smear — and dust is the one thing
     // in the scene whose whole appearance is a soft gradient.
-    // Foam and spray share the late pass, without requiring a refraction blit.
+    // Foam and spray share the late pass, without requiring a refraction capture.
     const auto drawParticles = [&](bool afterWater) {
       if (particleCount_ > 0 && particlePipeline_ != nullptr && override == nullptr) {
         encoder->setCullMode(MTL::CullModeNone); // Retail particle techniques are double-sided.
@@ -1817,48 +1810,22 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     };
     drawParticles(false);
 
-    // --- The grab ----------------------------------------------------------
-    // A copy of everything drawn so far, for the water to refract. This is the
-    // pass split the offset needs, and the reason this function owns its encoder:
-    // end the pass, copy the colour target, resume with the attachments loaded
-    // back, then draw the water.
-    //
-    // A blit rather than rendering the world a second time: one copy of one
-    // texture against a second pass over all the geometry.
-    const auto captureScene = [&]() {
+    // Resolve directly from tile memory, including the intermediate image
+    // sampled by water or refracting particles. No copy of the world needed.
+    const auto resolveColour = [&](MTL::Texture* target) {
+        encoder->setRenderPipelineState(resolvePipeline_);
+        encoder->setTileTexture(target, 0);
+        encoder->dispatchThreadsPerTile(MTL::Size{encoder->tileWidth(), encoder->tileHeight(), 1});
         encoder->endEncoding();
-
-        // A blit cannot resolve a multisample source — the copy reads the
-        // resolve target the pass just wrote, which holds exactly the same
-        // image a single-sample attachment would have stored.
-        MTL::Texture* resolved =
-            pass->colorAttachments()->object(0)->resolveTexture();
-        MTL::BlitCommandEncoder* blit = commandBuffer->blitCommandEncoder();
-        blit->copyFromTexture(resolved != nullptr ? resolved : colourTarget, 0, 0,
-                              MTL::Origin{0, 0, 0}, MTL::Size{width, height, 1},
-                              sceneColour_, 0, 0, MTL::Origin{0, 0, 0});
-        blit->endEncoding();
-
-        // Load, not clear: this pass continues the last one. Getting either
-        // attachment wrong here is loud — a cleared colour draws the water on an
-        // empty sky, and a cleared depth lets it paint over the terrain standing
-        // in front of it. The resumed pass still STORES the multisample data —
-        // captureScene can run again below for refracting particles, and a bare
-        // MultisampleResolve would leave the next Load nothing to load.
-        pass->colorAttachments()->object(0)->setLoadAction(MTL::LoadAction::LoadActionLoad);
-        pass->colorAttachments()->object(0)->setStoreAction(
-            multisampled ? MTL::StoreAction::StoreActionStoreAndMultisampleResolve
-                         : MTL::StoreAction::StoreActionStore);
-        if (pass->depthAttachment()->texture() != nullptr) {
-            pass->depthAttachment()->setLoadAction(MTL::LoadAction::LoadActionLoad);
-            pass->depthAttachment()->setStoreAction(
-                multisampled ? MTL::StoreAction::StoreActionStoreAndMultisampleResolve
-                : refractingParticles ? MTL::StoreActionStore
-                                      : MTL::StoreActionDontCare);
-        }
-        encoder = commandBuffer->renderCommandEncoder(pass);
     };
-    if (grabbing) captureScene();
+    const auto captureScene = [&](bool willResume) {
+        resolveColour(sceneColour_);
+        pass->colorAttachments()->object(0)->setLoadAction(MTL::LoadActionLoad);
+        pass->depthAttachment()->setLoadAction(MTL::LoadActionLoad);
+        encoder = beginPass(willResume);
+    };
+    const bool captureAfterWater = grabbing && wantsWater && refractingParticles;
+    if (grabbing) captureScene(captureAfterWater);
 
     // --- Water -------------------------------------------------------------
     // Last, so it blends over whatever terrain and units sit below y = 0. Only
@@ -1890,7 +1857,7 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
     }
 
     if (refractingParticles || surfaceParticles) {
-        if (wantsWater && refractingParticles) captureScene();
+        if (captureAfterWater) captureScene(false);
         drawParticles(true);
     }
 
@@ -1898,7 +1865,7 @@ void Renderer::encodeScene(MTL::CommandBuffer* commandBuffer, MTL::RenderPassDes
         encodeUi(encoder, width, height, false);
     }
 
-    encoder->endEncoding();
+    resolveColour(override != nullptr ? reflectionColour_ : worldColour_);
 }
 
 void Renderer::encodeUi(MTL::RenderCommandEncoder* encoder, unsigned int width,
@@ -2090,7 +2057,7 @@ void Renderer::drawFrame(CA::MetalDrawable* drawable) noexcept {
 
         // The pass runs even with zero draw calls: a render pass with
         // LoadActionClear is what performs the clear. encodeScene creates and ends
-        // the encoder — it may need two of them, around the refraction's blit.
+        // the encoder — it may need more than one for refraction.
         encodeFrame(commandBuffer, pass, width, height);
 
         // Releases the ring slot this frame read its instances from. Metal runs

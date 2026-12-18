@@ -115,6 +115,31 @@ fragment float4 solidFragment(TextOut in [[stage_in]]) {
     return float4(in.colour.rgb * in.colour.a, in.colour.a);
 }
 
+// Metal's built-in RGBA16Float resolve can round identical MSAA samples
+// differently between frames. Average in sample order in float, then round
+// once to the HDR target. Reading the tile leaves the samples intact for
+// passes that resume after a refraction capture.
+struct SceneSample {
+    half4 colour [[color(0)]];
+};
+
+kernel void resolveScene(imageblock<SceneSample> samples,
+                         texture2d<half, access::write> target [[texture(0)]],
+                         ushort2 offset [[thread_position_in_threadgroup]],
+                         uint2 pixel [[thread_position_in_grid]]) {
+    if (pixel.x >= target.get_width() || pixel.y >= target.get_height()) return;
+
+    float4 colour = float4(samples.read(offset, 0, imageblock_data_rate::sample).colour);
+    if (samples.get_num_colors(offset) > 1) {
+        const ushort count = samples.get_num_samples();
+        for (ushort i = 1; i < count; ++i) {
+            colour += float4(samples.read(offset, i, imageblock_data_rate::sample).colour);
+        }
+        colour /= count;
+    }
+    target.write(half4(colour), pixel);
+}
+
 struct ScreenOut {
     float4 position [[position]];
     float2 uv;

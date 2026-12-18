@@ -429,9 +429,7 @@ void Renderer::encodeReflectionPass(MTL::CommandBuffer* commandBuffer) noexcept 
     MTL::RenderPassDescriptor* pass = MTL::RenderPassDescriptor::alloc()->init();
     MTL::RenderPassColorAttachmentDescriptor* colour = pass->colorAttachments()->object(0);
     colour->setTexture(reflectionMsaaColour_);
-    colour->setResolveTexture(reflectionColour_);
     colour->setLoadAction(MTL::LoadAction::LoadActionClear);
-    colour->setStoreAction(MTL::StoreAction::StoreActionMultisampleResolve);
     // Cleared to ZERO alpha, which is how the water tells "the mirror saw
     // something here" from "the mirror saw nothing". Clearing to the sky
     // colour with alpha 1 makes every texel look like geometry, and the water

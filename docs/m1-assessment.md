@@ -31,6 +31,12 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
 
 ## Wave 1 retests (not a three-run certification)
 
+- W1/W2: HUD matching uses system `grep -E`. Before the renderer fix, the
+  guard pair passed but extractor pixels still diverged. The HDR resolve
+  varied despite identical MSAA samples. With explicit on-tile averaging,
+  three upgrade and three full HUD sequences passed all 30 byte-exact PNG
+  and replay comparisons on Apple Silicon. No image tolerance was added.
+
 - W3: `test-opening-ui` adds direct evidence for 06 and 08. Occupied marker
   refused; ACU placed a second extractor and land factory. Foundation IDs 1
   and 2; increased mass income and the selected factory tray verified. The

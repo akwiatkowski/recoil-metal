@@ -77,9 +77,6 @@ done
 capture assist 46 tests/fixtures/hud-assist.commands \
     'hud-order: unit=0:1 kind=assist target=4:1' \
     --select-type UEL0001 --look 5410 2772 450
-# No mex-upgrade-assist capture: the same fixture runs, but that camera's forest frame hit a
-# ±1-LSB texel flake on one of four identical runs — pre-existing renderer noise, not the
-# scenario — and a byte-exact gate cannot afford it. test_assist.cpp covers the sim side.
 if [[ ${CAPTURE_SCENARIOS:-all} == upgrade ]]; then
     echo "HUD upgrade artifacts: $capture_dir"
     exit 0

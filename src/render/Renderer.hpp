@@ -265,12 +265,10 @@ public:
     //
     // THE ONE SETTING THAT DEFAULTS OFF, and the reason is not its cost. It needs
     // a copy of the colour target, because a framebuffer fetch reads one pixel and
-    // no other, so it splits the render pass in two around a blit — on a
-    // tile-based GPU that means writing the colour and depth attachments out to
-    // memory and reading them back, measured at +0.17 ms on aw04 and +0.28 ms on a
-    // Supreme Commander sea map. That part works.
+    // no other, so it splits the render pass around a colour resolve. The GPU
+    // has to store and reload both multisample attachments across the split.
     //
-    // What does not is the wave field being bent BY. This water's normal comes
+    // The problem is the wave field that bends the image. This water's normal comes
     // from two analytic wave trains standing in for the engine's four scrolling
     // normal maps (ADR-018), and a screen-space offset driven by a field that
     // regular draws the field's own lattice over the water: rings tens of pixels
@@ -655,7 +653,7 @@ private:
     ///
     /// It owns the encoder because it may need TWO: the water's refraction reads
     /// a copy of the colour target, and taking that copy means ending the first
-    /// encoder, blitting, and resuming with the attachments loaded back. Callers
+    /// encoder with a tile resolve, then reloading both attachments. Callers
     /// hand over a pass descriptor and get a finished pass.
     ///
     /// Shared by the windowed, offscreen-benchmark and screenshot paths so they
@@ -671,11 +669,9 @@ private:
     void ensureSceneColour(unsigned int width, unsigned int height) noexcept;
     MTL::Texture* sceneColour_ = nullptr;  // owned
 
-    // Full/Reduced only. Off never calls ensureBackdropTextures and retains the direct path.
+    MTL::RenderPipelineState* resolvePipeline_ = nullptr;  // owned, HDR tile resolve
     MTL::Texture* worldColour_ = nullptr;  // owned, full resolution
     // The 4x sources `worldColour_` and `depthTexture_` resolve from (#15503).
-    // Nobody samples them — RenderTarget only — so their cost is bandwidth, not
-    // pipeline state.
     MTL::Texture* worldMsaaColour_ = nullptr;  // owned, full resolution, 4x
     MTL::Texture* worldMsaaDepth_ = nullptr;   // owned, full resolution, 4x
     MTL::Texture* blurA_ = nullptr;        // owned, quarter resolution
