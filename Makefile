@@ -602,6 +602,11 @@ compare-battles:
 	mise exec -- python3 tools/compare_battles.py "$(BATTLE_BASELINE)" \
 	    "$(BUILD)/battle-captures" "$(BUILD)/battle-diffs"
 
+.PHONY: battle-sequences
+battle-sequences: check-fa
+	mise exec -- python3 tools/capture_sequence.py "$(BIN)" "$(FA_MAP)" \
+	    "$(FA_ROOT)/gamedata" "$(BUILD)/battle-sequences" $(SEQUENCE_OPTIONS)
+
 test-battle-captures: check-fa
 	mise exec -- python3 tools/capture_battles.py "$(BIN)" "$(FA_MAP)" \
 	  "$(FA_ROOT)/gamedata" "$(BUILD)/battle-captures"
