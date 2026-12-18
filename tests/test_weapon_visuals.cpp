@@ -213,6 +213,27 @@ TEST_CASE("retail weapons resolve distinct textured bolts and beam strips", "[co
         REQUIRE(flayer != scene.projectileMeshes.end());
         CHECK(rocket->second.batch == flayer->second.batch);
 
+        const auto meshFor = [&](const char* id) {
+            const auto key = rm::foldedVisualKey(std::string("/projectiles/") + id + "/" + id + "_proj.bp");
+            REQUIRE(scene.projectileMeshes.contains(key));
+            return scene.projectileMeshes.at(key);
+        };
+        const auto cluster = meshFor("AANTorpedoCluster01");
+        CHECK(cluster.batch == meshFor("AANTorpedoChronoPack01").batch);
+        CHECK(cluster.scale == Catch::Approx(0.05f * 8));
+        const auto torpedo = visuals.find("/projectiles/AANTorpedoCluster01/AANTorpedoCluster01_proj.bp");
+        REQUIRE(torpedo.size() == 1);
+        CHECK(visuals.materials[torpedo.front()].emitter == "/effects/emitters/aeon_torpedocluster_polytrail_01_emit.bp");
+        CHECK(visuals.materials[torpedo.front()].ribbon);
+        for (const auto* id : {"SIFInainoStrategicMissile01", "SIFInainoStrategicMissile02"}) {
+            const auto missile = meshFor(id);
+            CHECK(missile.batch == meshFor("SIFExperimentalStrategicMissile01").batch);
+            CHECK(missile.scale == Catch::Approx(0.015f * 8));
+            const auto plume = visuals.find(std::string("/projectiles/") + id + "/" + id + "_proj.bp");
+            REQUIRE_FALSE(plume.empty());
+            CHECK(visuals.materials[plume.front()].emitter == "/effects/emitters/seraphim_inaino_fxtrails_01_emit.bp");
+        }
+
         rm::sim::Projectile flying;
         flying.visualId = gauss;
         flying.position = {rm::sim::Fx::fromInt(100), rm::sim::Fx::fromInt(10), rm::sim::Fx::fromInt(50)};
@@ -260,6 +281,38 @@ TEST_CASE("retail weapons resolve distinct textured bolts and beam strips", "[co
     CHECK(strip->origin[0] == Catch::Approx(0));
     CHECK(strip->material < visuals.materials.size());
     CHECK(visuals.find("urb2301:maingun").size() == visuals.find(beam.visualId).size());
+
+    // A positive BeamLifetime with a projectile weapon, not a CollisionBeam.
+    beam.visualId = "URL0001:OverCharge";
+    particles.clear();
+    beamEffects = {};
+    rm::emitCombatEffects(particles, std::array{beam}, &visuals, &beamEffects);
+    const auto overcharge = visuals.find(beam.visualId);
+    REQUIRE(overcharge.size() == 1);
+    CHECK(visuals.materials[overcharge.front()].emitter == "/effects/emitters/default_polytrail_03_emit.bp");
+    CHECK(std::ranges::any_of(particles, [&](const auto& p) {
+        return p.material == overcharge.front() && p.length == Catch::Approx(100);
+    }));
+    const auto& trail = emitter("/effects/emitters/cybran_commander_overcharge_fxtrail_01_emit.bp");
+    CHECK(std::ranges::any_of(particles, [&](const auto& p) {
+        return p.material < visuals.materials.size() && &visuals.materials[p.material] == &trail
+            && p.length == 0 && p.origin[0] > 0 && p.origin[0] < 100;
+    }));
+    const auto hit = visuals.find(beam.visualId + "#FxImpactUnit");
+    REQUIRE_FALSE(hit.empty());
+    CHECK(visuals.materials[hit.front()].emitter == "/effects/emitters/cybran_commander_overcharge_hit_01_emit.bp");
+
+    const auto plume = visuals.find("/effects/Entities/SIFInainoStrategicMissileEffect01/SIFInainoStrategicMissileEffect01_proj.bp");
+    REQUIRE_FALSE(plume.empty());
+    CHECK(visuals.materials[plume.front()].emitter.contains("seraphim_inaino_plume_fxtrails"));
+    rm::sim::Projectile emp;
+    emp.visualId = "/projectiles/CIFEMP01/CIFEMP01_proj.bp";
+    particles.clear();
+    rm::appendProjectiles(particles, std::array{emp}, 1, 1, &visuals);
+    CHECK(particles.empty()); // Scripted DamageArea, not a flying tracer.
+    emp.arc = rm::unitdef::BallisticArc::High;
+    rm::emitProjectileTrails(particles, std::array{emp}, &visuals);
+    CHECK(particles.empty());
 
     // Replace both retail TGaussCannonPolyTrail entries with one synthetic script override.
     CHECK(visuals.find("/projectiles/TDFGauss01/TDFGauss01_proj.bp").size() == 2);
@@ -1239,7 +1292,7 @@ void auditWeaponEffects(WeaponEffectAudit& audit, const rm::WeaponVisuals& visua
             const auto& path = gun.projectileId;
             if (!visuals.scales.contains(rm::foldedVisualKey(path)))
                 audit.missing.push_back(key + ": unresolved projectile script " + path);
-            if (!visuals.hasMesh(path) && visuals.find(path).empty())
+            if (!visuals.hasMesh(path) && !visuals.contains(path))
                 audit.missing.push_back(key + ": generic projectile (no mesh or trail) " + path);
         }
 
@@ -1344,6 +1397,49 @@ TEST_CASE("weapon effect audit separates silent lists, absent labels and bad emi
     CHECK(audit.missing[2].contains("Broken primary muzzle '': not named"));
 }
 
+TEST_CASE("projectile bindings follow blueprints and retain missing asset diagnostics",
+          "[weapon-visuals][effect-audit]") {
+    const auto root = std::filesystem::temp_directory_path() / "rm_projectile_bindings";
+    std::filesystem::remove_all(root);
+    const auto dir = root / "projectiles/probe";
+    std::filesystem::create_directories(dir);
+    std::filesystem::create_directories(root / "lua");
+    std::ofstream(root / "lua/TerrainTypes.lua") << "TerrainTypes = {}";
+    std::ofstream(dir / "orphan_script.lua") << "error('not a blueprint')";
+    std::ofstream(dir / "missing_proj.bp") << "ProjectileBlueprint {}";
+    std::ofstream(dir / "absent_proj.bp") << R"(ProjectileBlueprint {
+        ScriptModule = '/lua/shared.lua', ScriptClass = 'Absent' })";
+    std::ofstream(dir / "broken_proj.bp") << "ProjectileBlueprint {}";
+    std::ofstream(dir / "broken_script.lua") << "OtherClass = Class() {}";
+    std::ofstream(dir / "empty_proj.bp") << R"(ProjectileBlueprint {
+        Display = { Mesh = { LODs = { { MeshName = '/missing.scm' } } } },
+        ScriptModule = '/lua/shared.lua', ScriptClass = 'Empty' })";
+    std::ofstream(root / "lua/shared.lua") << "Empty = Class() {}";
+    rm::vfs::Vfs content;
+    content.mountDirectory(root);
+    rm::app::UnitScene scene;
+    scene.weaponVisuals = rm::loadWeaponVisuals(content);
+    rm::app::loadProjectileMeshes(scene, content);
+    std::filesystem::remove_all(root);
+    const auto& visuals = scene.weaponVisuals;
+    const auto hasError = [&](std::string_view detail) {
+        return std::ranges::any_of(visuals.unavailable, [&](const auto& error) { return error.contains(detail); });
+    };
+    CHECK_FALSE(hasError("orphan"));
+    CHECK(hasError("missing visual module: /projectiles/probe/missing_script.lua"));
+    CHECK(hasError("no TypeClass in /projectiles/probe/broken_script.lua"));
+    CHECK(hasError("no Absent in /lua/shared.lua"));
+    CHECK(hasError("missing projectile mesh /missing.scm"));
+    const char* empty = "/projectiles/probe/empty_proj.bp";
+    CHECK(visuals.scales.contains(empty));
+    CHECK_FALSE(visuals.contains(empty));
+    rm::sim::Projectile shot;
+    shot.visualId = empty;
+    std::vector<rm::Particle> particles;
+    rm::appendProjectiles(particles, std::array{shot}, 1, 1, &visuals);
+    CHECK_FALSE(particles.empty());
+}
+
 TEST_CASE("weapon effect audit detects a missing second tip and distinguishes shared labels",
           "[weapon-visuals][effect-audit]") {
     rm::unitdef::UnitDef def;
@@ -1403,6 +1499,8 @@ TEST_CASE("audit weapon effects across mounted units", "[.][corpus][weapon-visua
     CHECK(paths.size() >= 568);
     CHECK(audit.beams > 0);
     CHECK(audit.barrels > 0);
+    CHECK(visuals.unavailable.empty());
+    CHECK(audit.missing.empty());
     CHECK_FALSE(visuals.materials.empty());
     CHECK(audit.misattached.empty());
 }

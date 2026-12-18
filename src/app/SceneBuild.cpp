@@ -2546,7 +2546,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
 void loadProjectileMeshes(UnitScene& scene, const rm::vfs::Vfs& content) {
     // Shared geometry is loaded once: 65 retail projectiles name a mesh blueprint, and many
     // of them name the same one (`/meshes/projectiles/missile_default_mesh.bp`).
-    std::map<std::string, std::size_t> batchByMesh;
+    std::map<std::array<std::string, 3>, std::size_t> batchByMesh;
     for (const std::string& path : content.list("/projectiles", "_proj.bp")) {
         const auto bytes = content.read(path);
         if (!bytes) continue;
@@ -2564,29 +2564,49 @@ void loadProjectileMeshes(UnitScene& scene, const rm::vfs::Vfs& content) {
         std::string meshPath =
             declared ? rm::blueprint::meshBeside(std::string{*declared}, "_mesh", 0).generic_string()
                      : rm::blueprint::meshBeside(path, rm::blueprint::kProjectileSuffix, 0).generic_string();
-        // A mesh blueprint's LOD table may point elsewhere: retail's shared
-        // `missile_default_mesh.bp` names `TAAMissileFlayer01_lod0.scm` and its textures
-        // outright. Its LOD 0 wins over the file-name rule when it says so.
+        // Inline Display.Mesh and external mesh blueprints use the same LOD
+        // schema. A shot can share another projectile's geometry at its own scale.
         std::string albedoPath;
         std::string normalsPath;
+        bool namedMesh = false;
+        const auto readLod = [&](const rm::lua::Value& mesh) {
+            const auto* lods = mesh.find("LODs");
+            if (!lods || lods->items.empty()) return;
+            const auto& lod0 = lods->items.front();
+            if (const auto name = lod0.stringAt("MeshName")) {
+                meshPath = *name;
+                namedMesh = true;
+            }
+            if (const auto name = lod0.stringAt("AlbedoName")) albedoPath = *name;
+            if (const auto name = lod0.stringAt("NormalsName")) normalsPath = *name;
+        };
         if (declared) {
             if (const auto meshBytes = content.read(*declared)) {
                 const auto meshTable = rm::lua::parseTable(std::string_view{
                     reinterpret_cast<const char*>(meshBytes->data()), meshBytes->size()});
-                const rm::lua::Value* lods = meshTable ? meshTable->find("LODs") : nullptr;
-                if (lods != nullptr && !lods->items.empty()) {
-                    const rm::lua::Value& lod0 = lods->items.front();
-                    if (const auto name = lod0.stringAt("MeshName")) meshPath = std::string{*name};
-                    if (const auto name = lod0.stringAt("AlbedoName")) albedoPath = std::string{*name};
-                    if (const auto name = lod0.stringAt("NormalsName")) normalsPath = std::string{*name};
-                }
+                if (meshTable) readLod(*meshTable);
             }
         }
-        const std::string meshKey = rm::foldedVisualKey(meshPath);
+        if (display) {
+            if (const auto* mesh = display->find("Mesh")) readLod(*mesh);
+        }
+        if (!content.contains(meshPath)) {
+            if (namedMesh || (display && display->find("Mesh")))
+                scene.weaponVisuals.unavailable.push_back(path + ": missing projectile mesh " + meshPath);
+            continue;
+        }
+        if (albedoPath.empty()) albedoPath = scmTextureInVfs(meshPath, kScmDiffuseSuffix, content);
+        if (normalsPath.empty()) normalsPath = scmTextureInVfs(meshPath, kScmNormalsSuffix, content);
+        // Distinct skins of one model must not inherit the first shot's textures.
+        std::array meshKey{rm::foldedVisualKey(meshPath), rm::foldedVisualKey(albedoPath),
+                           rm::foldedVisualKey(normalsPath)};
         auto batch = batchByMesh.find(meshKey);
         if (batch == batchByMesh.end()) {
             const auto scm = content.read(meshPath);
-            if (!scm) continue;
+            if (!scm) {
+                scene.weaponVisuals.unavailable.push_back(path + ": unreadable projectile mesh " + meshPath);
+                continue;
+            }
             auto model = loadModelBytes(*scm);
             if (!model) {
                 rm::log::writef(rm::log::Level::Warn, "content", "projectile mesh %s: %s",
@@ -2595,8 +2615,6 @@ void loadProjectileMeshes(UnitScene& scene, const rm::vfs::Vfs& content) {
             }
             scene.models.push_back(std::move(*model));
             const rm::Model& stored = scene.models.back();
-            if (albedoPath.empty()) albedoPath = scmTextureInVfs(meshPath, kScmDiffuseSuffix, content);
-            if (normalsPath.empty()) normalsPath = scmTextureInVfs(meshPath, kScmNormalsSuffix, content);
             const rm::TexturePair pair{
                 .diffuse = scene.textures.resolve(content, albedoPath, "albedo"),
                 .shading = scene.textures.resolve(content, scmTextureInVfs(meshPath, kScmShadingSuffix, content), "specTeam"),
@@ -2604,7 +2622,7 @@ void loadProjectileMeshes(UnitScene& scene, const rm::vfs::Vfs& content) {
             const int normals = scene.textures.resolve(content, normalsPath, "normalsTS");
             scene.batches.push_back(rm::UnitBatch{
                 .model = &stored, .instances = {}, .textures = pair, .normals = normals});
-            batch = batchByMesh.emplace(meshKey, scene.batches.size() - 1).first;
+            batch = batchByMesh.emplace(std::move(meshKey), scene.batches.size() - 1).first;
         }
         // `Display.UniformScale` times the eight elmos in an ogrid — the same answer a unit's
         // `meshToElmos` gives (SceneBuild's model registration above).

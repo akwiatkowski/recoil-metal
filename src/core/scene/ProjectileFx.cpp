@@ -57,7 +57,7 @@ void appendProjectiles(std::vector<Particle>& into, std::span<const sim::Project
         // A shot with an original mesh is drawn by the unit pipeline; a strip on top of it
         // would read as a second projectile.
         if (visuals && visuals->hasMesh(shot.visualId)) continue;
-        if (visuals && !visuals->find(shot.visualId).empty()) {
+        if (visuals && visuals->contains(shot.visualId)) {
             // Ribbon materials are left out here: ProjectileTrails draws them over the
             // shot's recorded path.
             appendWeaponVisual(into, *visuals, shot.visualId, at,
@@ -108,7 +108,7 @@ void emitProjectileTrails(std::vector<Particle>& into,
                           std::span<const sim::Projectile> shots,
                           const WeaponVisuals* visuals, float secondsPerTick) {
     for (const sim::Projectile& shot : shots) {
-        if (visuals && !visuals->find(shot.visualId).empty()) {
+        if (visuals && visuals->contains(shot.visualId)) {
             // The simulation assigns every launch the same lifetime. Its remaining time
             // gives emitter age without storing presentation state in the simulation.
             const auto lifetimeTicks = static_cast<int>(std::lround(sim::kProjectileLifetime.value/secondsPerTick));

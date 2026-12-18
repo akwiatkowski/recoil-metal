@@ -1,5 +1,6 @@
 #include "core/scene/WeaponVisuals.hpp"
 #include "app/FafAi.hpp"
+#include "core/blueprint/BlueprintMesh.hpp"
 #include "core/unit/UnitBlueprint.hpp"
 #include "core/lua/LuaTable.hpp"
 
@@ -73,6 +74,9 @@ local native = {
     ['/lua/seraphimunits.lua']=true,
 }
 local modules = {}
+local nullShells = {}
+local directTrails = {}
+local projectiles = {}
 local function importModule(path)
     path = string.lower(path)
     if path:sub(1,1) ~= '/' then path = '/lua/' .. path end
@@ -93,18 +97,42 @@ local function importModule(path)
     if not chunk then modules[path]=nil; error(why) end
     local ok, why = pcall(chunk)
     if not ok then modules[path]=nil; error(why) end
+    -- Some faction modules keep NullShell local, so the exported parent can
+    -- be nil. Only an explicit empty NullShell declaration means no tracer.
+    local class = env.TypeClass
+    if type(class) == 'table' and not next(class) then
+        local name = source:match('\n%s*([%w_]+)%s*=%s*Class%s*%(%s*NullShell%s*%)%s*{%s*}')
+        if name and env[name] == class then nullShells[class] = true end
+    end
+    -- A projectile may attach a template directly rather than declare PolyTrail.
+    -- Read literal CreateTrail(self, bone, army, import(...).field) calls without
+    -- executing OnCreate, which can also start threads or spawn other projectiles.
+    if type(class) == 'table' and rawget(class, 'OnCreate') then
+        local call = '\n%s*CreateTrail%s*%(%s*self%s*,[^,\n]+,[^,\n]+,%s*'
+        local template = [[import%s*%(%s*['"]([^'"]+)['"]%s*%)%.([%w_]+)%s*%)]]
+        for module, field in source:gmatch(call..template) do
+            local trail = importModule(module)[field]
+            if not trail then error('missing trail template: '..module..'.'..field) end
+            directTrails[class] = directTrails[class] or {}
+            table.insert(directTrails[class], trail)
+        end
+    end
     return env
 end
 import = importModule
-function visualEmitters(path, label, effect)
+function visualEmitters(path, label, effect, className, projectileId)
     local module = import(path)
-    local class = module.TypeClass
-    if not class then error('no TypeClass in '..path) end
+    local class = module[className]
+    if not class then error('no '..className..' in '..path) end
     local out = {}
     local scale = 1
     local function add(value)
         if type(value)=='string' and value ~= '' then out[#out+1]=value
         elseif type(value)=='table' then for _, v in ipairs(value) do add(v) end end
+    end
+    local function strips(projectile)
+        add(projectile.BeamName); add(projectile.PolyTrail); add(projectile.PolyTrails)
+        add(directTrails[projectile])
     end
     if label then
         local weapon = class.Weapons and class.Weapons[label]
@@ -112,22 +140,29 @@ function visualEmitters(path, label, effect)
         -- missing class from a real weapon with an empty effect list.
         if not weapon then return out, nil end
         local beam = weapon.BeamType
+        -- BeamLifetime controls instant delivery in the sim. A projectile
+        -- weapon can still supply the strip, attached particles and impacts.
+        local projectile = not beam and projectileId and projectiles[projectileId]
         if effect then
-            -- Both charge lists belong to the weapon, even when it fires a beam.
             local source = (effect == 'FxMuzzleFlash' or effect == 'FxChargeMuzzleFlash'
-                            or effect == 'FxChargeEffects') and weapon or beam
+                            or effect == 'FxChargeEffects') and weapon or beam or projectile
             if source then
                 add(source[effect])
                 local suffix = effect:match('^FxImpact(.+)$')
                 scale = suffix and source['Fx'..suffix..'HitScale'] or (effect == 'FxChargeMuzzleFlash' and source.FxChargeMuzzleFlashScale) or source.FxMuzzleFlashScale or 1
             end
-        elseif beam then add(beam.FxBeam) end
+        elseif beam then add(beam.FxBeam)
+        elseif projectile then strips(projectile) end
     elseif effect then
         add(class[effect])
         local suffix = effect:match('^FxImpact(.+)$')
         if suffix then scale = class['Fx'..suffix..'HitScale'] or 1 end
     else
-        add(class.BeamName); add(class.PolyTrail); add(class.PolyTrails); add(class.FxTrails)
+        projectiles[projectileId] = class
+        strips(class)
+        add(class.FxTrails)
+        if #out == 0 then add(class.InitialEffects) end
+        return out, scale, nullShells[class]
     end
     return out, scale
 end
@@ -163,23 +198,29 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
     if (luaL_dostring(lua, bootstrap) != LUA_OK) {
         result.unavailable.emplace_back(lua_tostring(lua,-1)); return result;
     }
-    std::set<std::string> failedScripts;
+    std::map<std::string, std::set<std::string, std::less<>>> failedClasses;
     const auto resolve = [&](const std::string& path, const std::string& key, const char* label,
-                             const char* effect = nullptr) {
-        if (failedScripts.contains(path)) return;
+                             const char* effect = nullptr, const char* className = "TypeClass",
+                             const char* projectileId = nullptr) {
+        if (const auto failed = failedClasses.find(path);
+            failed != failedClasses.end() && failed->second.contains(className)) return;
         host.fuel = 20000; // Twenty million VM instructions per query, including imports.
         lua_sethook(lua, budget, LUA_MASKCOUNT, 1000);
         lua_getglobal(lua, "visualEmitters");
         lua_pushstring(lua, path.c_str());
         if (label) lua_pushstring(lua, label); else lua_pushnil(lua);
         if (effect) lua_pushstring(lua, effect); else lua_pushnil(lua);
-        if (lua_pcall(lua, 3, 2, 0) != LUA_OK) {
-            failedScripts.insert(path);
+        lua_pushstring(lua, className);
+        lua_pushstring(lua, projectileId);
+        if (lua_pcall(lua, 5, 3, 0) != LUA_OK) {
+            failedClasses[path].insert(className);
             // Content may raise a non-string error value; luaL_tolstring pushes a printable copy.
             result.unavailable.push_back(key + ": " + luaL_tolstring(lua,-1,nullptr));
             lua_pop(lua,2); return;
         }
         std::vector<std::string> emitters;
+        const bool nullShell = lua_toboolean(lua, -1);
+        lua_pop(lua,1);
         const bool resolved = !lua_isnil(lua, -1);
         const float scale = static_cast<float>(lua_tonumber(lua,-1));
         lua_pop(lua,1);
@@ -193,28 +234,42 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
         loadWeaponMaterials(result, content, key, emitters);
         const auto normalized = foldedVisualKey(key);
         if (resolved) result.scales[normalized] = scale;
-        // An explicitly empty Lua effect list means no flash, not a generic replacement.
-        if (effect && emitters.empty()) result.definitions.try_emplace(normalized);
+        // Empty definitions suppress generic effects; failed loads never do.
+        if ((effect || nullShell) && emitters.empty()) result.definitions.try_emplace(normalized);
     };
-    for (const auto& path : content.list("/projectiles", "_script.lua")) {
-        const auto key = path.substr(0, path.size()-11) + "_proj.bp";
-        if (const auto bytes = content.read(key)) {
-            const auto bp = lua::parseTable(
-                {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
-            const auto* impact = bp ? bp->path("Display", "ImpactEffects") : nullptr;
-            if (impact != nullptr) {
-                if (const auto kind = impact->stringAt("Type")) {
-                    result.terrainImpact[foldedVisualKey(key)] = {
-                        std::string{*kind}, static_cast<float>(impact->numberAt("Scale").value_or(1))};
-                }
+    // Blueprints own scripts, not vice versa. A stale standalone script in
+    // /projectiles is not the binding for a child effect in /effects/entities.
+    const auto loadProjectile = [&](const std::string& key, bool effectEntity) {
+        const auto bytes = content.read(key);
+        if (!bytes) {
+            result.unavailable.push_back(key + ": missing projectile blueprint");
+            return;
+        }
+        const auto bp = lua::parseTable(
+            {reinterpret_cast<const char*>(bytes->data()), bytes->size()});
+        if (!bp) {
+            result.unavailable.push_back(key + ": unsupported projectile blueprint");
+            return;
+        }
+        const auto binding = blueprint::scriptBindingFor(key, bp->stringAt("ScriptModule").value_or(""),
+            bp->stringAt("ScriptClass").value_or(""), "/lua/sim/projectile.lua", "Projectile");
+        const auto normalized = foldedVisualKey(key);
+        resolve(binding.module, key, nullptr, nullptr, binding.className.c_str(), normalized.c_str());
+        // Child effect entities provide moving emitters, not weapon-impact events.
+        if (effectEntity) return;
+        if (const auto* impact = bp->path("Display", "ImpactEffects")) {
+            if (const auto kind = impact->stringAt("Type")) {
+                result.terrainImpact[normalized] = {
+                    std::string{*kind}, static_cast<float>(impact->numberAt("Scale").value_or(1))};
             }
         }
-        resolve(path,key,nullptr);
         for (const auto* effect : {"FxImpactLand", "FxImpactWater", "FxImpactNone",
              "FxImpactUnderWater", "FxImpactProjectile", "FxImpactProjectileUnderWater",
              "FxImpactProp", "FxImpactShield", "FxImpactUnit", "FxImpactAirUnit"})
-            resolve(path, key + "#" + effect, nullptr, effect);
-    }
+            resolve(binding.module, key + "#" + effect, nullptr, effect, binding.className.c_str());
+    };
+    for (const auto& key : content.list("/projectiles", "_proj.bp")) loadProjectile(key, false);
+    for (const auto& key : content.list("/effects/entities", "_proj.bp")) loadProjectile(key, true);
     for (const auto& path : content.list("/units", "_unit.bp")) {
         const auto bytes = content.read(path);
         if (!bytes) continue;
@@ -223,12 +278,17 @@ WeaponVisuals loadWeaponVisuals(const vfs::Vfs& content) {
         for (const auto& weapon : def->weapons) {
             const auto script = path.substr(0,path.size()-8) + "_script.lua";
             const auto key = def->name + ":" + weapon.label;
-            if (weapon.beam) resolve(script, key, weapon.label.c_str());
+            if (!weapon.projectileId.empty() && !content.contains(weapon.projectileId))
+                result.unavailable.push_back(key + ": missing projectile blueprint " + weapon.projectileId);
             if (weapon.beam) {
+                const auto projectile = foldedVisualKey(weapon.projectileId);
+                resolve(script, key, weapon.label.c_str(), nullptr, "TypeClass", projectile.c_str());
                 for (const auto* effect : {"FxImpactLand", "FxImpactWater", "FxImpactNone",
                      "FxImpactUnderWater", "FxImpactProjectile", "FxImpactProjectileUnderWater",
                      "FxImpactProp", "FxImpactShield", "FxImpactUnit", "FxImpactAirUnit"})
-                    resolve(script, key + "#" + effect, weapon.label.c_str(), effect);
+                    resolve(script, key + "#" + effect, weapon.label.c_str(), effect, "TypeClass", projectile.c_str());
+                if (!projectile.empty())
+                    resolve(script, key + "#FxTrails", weapon.label.c_str(), "FxTrails", "TypeClass", projectile.c_str());
                 // `CollisionBeam.CreateBeamEffects` (`mohodata/lua/sim/CollisionBeam.lua:98-112`):
                 // `FxBeamStartPoint` hangs at bone 0 (the muzzle), `FxBeamEndPoint`
                 // at bone 1 (the strike), each scaled by its `...PointScale`

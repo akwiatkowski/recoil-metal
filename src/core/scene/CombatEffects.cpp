@@ -213,6 +213,13 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
             // No muzzle binding: a ground strike must stay at the event position.
             (void)burst(event.visualId + "#FxBeamEndPoint", to, direction,
                         event.unit, {}, 0, -1, 1.0f, event.instigator);
+            // A projectile-backed instant hit crosses the path once, not once
+            // per tick of the persistent strip. Keep sprites out of beam geometry.
+            if (visuals) {
+                for (const auto id : visuals->find(event.visualId + "#FxTrails"))
+                    emitWeaponParticles(into, visuals->materials[id], id, from, to,
+                                        0, seconds, ++state->seed);
+            }
             if (visuals && state && !visuals->find(event.visualId).empty()) {
                 // A weapon fires one beam at a time: a new shot replaces the live one rather
                 // than stacking a second strip on top of it. The strips themselves are drawn

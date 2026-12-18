@@ -5,14 +5,14 @@ faction classes, `EffectTemplates.lua`, and `defaultcollisionbeams.lua`. No weap
 name table selects effects in production. A separate Lua state runs declarations;
 gameplay callbacks and native engine instances are not executed.
 
-With `Projectile.lua`'s ground-impact `GetTerrainEffects` channel, the retail
-corpus resolves 3,987 visual definitions using 1,432 emitter materials (empty
-authored lists are retained). `TerrainTypes.lua` selects by the current ogrid's
+The loader retains empty authored lists, including intentionally invisible
+`NullShell` shots. For `Projectile.lua`'s ground-impact `GetTerrainEffects`
+channel, `TerrainTypes.lua` selects by the current ogrid's
 type and the projectile blueprint's `Display.ImpactEffects.Type`, with its
 `Scale` applied separately from `FxImpactLand`. The Striker's `TDFGauss01`
 therefore adds the Dirt02 `Medium02` dust emitter at 0.4 scale when it hits
-that ground. SIFInainoStrategicMissileEffect01 remains unsupported because
-its script has no TypeClass. Resolution is not full native emitter parity.
+that ground. The Inaino plume resolves through its effect entity blueprint;
+a similarly named orphan script is not a projectile definition.
 
 Other target-type terrain effects remain unhosted; the ground hit path is the
 bounded slice demonstrated here.
@@ -23,7 +23,16 @@ resolver is generic; these names are only gallery/test examples.
 
 ## Verification
 
-Run `mise exec -- ./build/rm_tests '[weapon-visuals],[fx]'` for real-corpus
+With `RM_FA_ROOT` set to the game installation, run
+`mise exec -- ./build/rm_tests '[effect-audit]'` to check every mounted unit
+for missing visuals and misplaced effects.
+`mise exec -- ./build/rm_unit_sanity '[bone-audit]'` checks the extracted
+models under `RM_UNIT_CORPUS`. Rebound
+names and nonstandard attachment layouts are listed separately from errors.
+`mise exec -- make test-battle-captures` checks both firing directions and
+requires a visible hull in every frame, including at the peak of the flash.
+
+Run `mise exec -- ./build/rm_tests '[weapon-visuals],[effects]'` for real-corpus
 resolution, inherited declarations, a VFS Lua override, original texture loading,
 bolt positioning, beam endpoints/lifetime, fallback lookup, and cosmetic hash
 exclusion. The override test changes a Lua PolyTrails declaration and checks that
@@ -131,8 +140,9 @@ mesh-blueprint batch, a LOD table that names another mesh outright and the
 instance's yaw and pitch. Of the 287 retail projectile blueprints, 43 have a mesh
 beside them and 65 name a mesh blueprint; a mesh blueprint's LOD 0 `MeshName`,
 `AlbedoName` and `NormalsName` win over the file-name rule when present (the shared
-`missile_default_mesh.bp` points at the Flayer missile's geometry). The app loads
-100 distinct meshes. Blueprints whose mesh blueprint is absent from every retail
+`missile_default_mesh.bp` points at the Flayer missile's geometry). Inline
+`Display.Mesh.LODs` can also name a shared mesh with a different skin.
+Blueprints whose mesh blueprint is absent from every retail
 archive, the Seraphim Laanse tactical missile family among them, keep their strips.
 No offscreen capture of a mesh in flight was made in this slice; orientation
 handedness is asserted against the unit shader's rotation order, not a picture.
