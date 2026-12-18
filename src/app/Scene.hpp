@@ -301,22 +301,12 @@ struct UnitScene {
     }
 
     void updateCombatAttachments() {
-        // Which barrel a flash or beam hangs from: the phase bit names the NEXT
-        // one, so the last-fired barrel for a dual manipulator is the other.
-        const auto firedMuzzle = [&](rm::sim::UnitId owner) {
-            if (!store.alive(owner)
-                || owner.index >= store.motion().size()) return 0;
-            const auto& mount = catalog.turretMount(store.typeAt(owner.index));
-            return mount.present && mount.dual
-                       ? static_cast<int>(store.motion()[owner.index].turretMuzzlePhase ^ 1)
-                       : 0;
-        };
         std::erase_if(combatEffectState.bursts, [&](const auto& emitter) {
             return emitter.owner.generation != 0 && !store.alive(emitter.owner);
         });
         for (auto& emitter : combatEffectState.bursts)
             if (const auto position = weaponMuzzle(emitter.owner, emitter.weapon,
-                                                   firedMuzzle(emitter.owner)))
+                                                   emitter.muzzleIndex))
                 emitter.position = *position;
         // A live beam follows its shooter's muzzle and its target; it dies with the shooter,
         // and a target that dies leaves the beam pointing where it last stood.

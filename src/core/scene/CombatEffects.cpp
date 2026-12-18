@@ -68,7 +68,8 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
     if (visuals && !state) state = &immediate;
     const auto burst = [&](const std::string& key, std::array<float,3> position,
                            std::array<float,3> direction, sim::UnitId owner = {},
-                           const std::string& weapon = "", float scale = 1.0f) {
+                           const std::string& weapon = "", std::uint8_t muzzleIndex = 0,
+                           float scale = 1.0f) {
         if (!visuals || !visuals->contains(key)) return false;
         for (const auto id : visuals->find(key)) {
             const auto& material = visuals->materials[id];
@@ -84,7 +85,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                 if (material.snapToWaterline) origin[1] = *waterLevelElmos;
             }
             state->bursts.push_back({id, origin, 0, ++state->seed,
-                visuals->scale(key) * scale, owner, weapon, direction});
+                visuals->scale(key) * scale, owner, weapon, direction, muzzleIndex});
         }
         return true;
     };
@@ -95,17 +96,20 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
         case sim::EventKind::WeaponFired: {
             const std::array<float,3> muzzle{sim::fxToFloat(event.at2[0]),
                 sim::fxToFloat(event.at2[1]), sim::fxToFloat(event.at2[2])};
-            const bool fired = burst(event.visualId + "#FxMuzzleFlash", muzzle, direction, event.unit, event.visualId);
+            const bool fired = burst(event.visualId + "#FxMuzzleFlash", muzzle, direction,
+                                     event.unit, event.visualId, event.visualMuzzleIndex);
             // Retail `PlayFxMuzzleChargeSequence` (`defaultweapons.lua:177-182`): the charge
             // flash is a second authored list at the same muzzle, not an alternative to
             // the fire flash — the fallback below is still skipped when the fire list exists.
-            (void)burst(event.visualId + "#FxChargeMuzzleFlash", muzzle, direction, event.unit, event.visualId);
+            (void)burst(event.visualId + "#FxChargeMuzzleFlash", muzzle, direction,
+                        event.unit, event.visualId, event.visualMuzzleIndex);
             // Retail `AAATemporalFizzWeapon.PlayFxRackSalvoChargeSequence`
             // (`lua/lua/aeonweapons.lua:459-470`): the rack-charge flash is a third
             // authored list (`FxChargeEffects`, e.g. `SAAOlarisCannonWeapon`'s
             // `SOlarisCannonMuzzleCharge`), created at the charge muzzles — same
             // muzzle here, since the scene has no rack-charge event or bone table.
-            (void)burst(event.visualId + "#FxChargeEffects", muzzle, direction, event.unit, event.visualId);
+            (void)burst(event.visualId + "#FxChargeEffects", muzzle, direction,
+                        event.unit, event.visualId, event.visualMuzzleIndex);
             if (fired) break;
             {
             const ShotClass cls =
@@ -273,7 +277,7 @@ void emitCombatEffects(std::vector<Particle>& into, std::span<const sim::Event> 
                     if (!visuals->contains(key)) {
                         key = "terrain:" + spec->second.kind + ":" + std::to_string(kDefaultCode);
                     }
-                    terrainAuthored = burst(key, at, direction, {}, "", spec->second.scale);
+                    terrainAuthored = burst(key, at, direction, {}, "", 0, spec->second.scale);
                 }
             }
             if (classAuthored || terrainAuthored) break;

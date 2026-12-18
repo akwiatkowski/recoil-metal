@@ -326,6 +326,8 @@ struct Event {
     /// with the launch WITHOUT a drawn frame (the headless `--play` pre-run
     /// poses no instances). Zero for an unmuzzled weapon, which has no bore.
     std::array<Fx,3> visualBarrel{};
+    /// The barrel that launched this shot. The unit's phase already names the next one.
+    std::uint8_t visualMuzzleIndex = 0;
 
     /// The bone an `AnimCollision`-family or `EffectEmitted` event names —
     /// `kNoBone` (-1) when the kind has no bone. A literal rather than the

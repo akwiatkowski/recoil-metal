@@ -3594,10 +3594,20 @@ TEST_CASE("a dual manipulator alternates its two posed muzzles", "[turret]") {
     REQUIRE(roster.catalog.turretMount(type).dual);
 
     std::vector<Projectile> shots;
+    rm::sim::EventQueue events;
     for (int tick = 0; tick < 65; ++tick) {
         (void)rm::sim::fireWeapons(roster.store, roster.catalog, armies, shots,
-                                   roster.rate, nullptr, nullptr, nullptr, static_cast<rm::TickIndex>(tick));
+                                   roster.rate, &events, nullptr, nullptr, static_cast<rm::TickIndex>(tick));
     }
+    std::size_t fired = 0;
+    for (const auto& event : events.all()) {
+        if (event.kind != rm::sim::EventKind::WeaponFired) continue;
+        REQUIRE(fired < shots.size());
+        CHECK(event.visualMuzzleIndex == fired % 2);
+        CHECK(event.at2 == shots[fired].visualOrigin);
+        ++fired;
+    }
+    CHECK(fired == shots.size());
     // Aimed around tick 31, a shot every ten after — and the phase bit walks
     // between the two barrels with each one.
     REQUIRE(shots.size() >= 2);

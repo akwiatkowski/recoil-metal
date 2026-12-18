@@ -32,6 +32,7 @@ struct CombatEffectBurst {
     sim::UnitId owner{};
     std::string weapon;
     std::array<float,3> direction{};
+    std::uint8_t muzzleIndex = 0;
     bool started = false;
 };
 /// A beam that is still being drawn. The firing event fixes its lifetime; the app moves

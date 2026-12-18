@@ -467,6 +467,40 @@ TEST_CASE("muzzle emitters follow their model bone and preserve owner generation
     CHECK(scene.combatEffectState.bursts.empty());
 }
 
+TEST_CASE("overlapping flashes stay on the barrels that fired them", "[weapon-visuals]") {
+    rm::app::UnitScene scene;
+    rm::unitdef::UnitDef def;
+    def.name = "Twin";
+    auto& weapon = def.weapons.emplace_back();
+    weapon.label = "Gun";
+    // Symmetric tips two elmos either side of the hull.
+    weapon.visualMuzzleOffset = std::array<float,3>{2,0,0};
+    weapon.visualMuzzle2Offset = std::array<float,3>{-2,0,0};
+    const auto type = scene.catalog.add(&def);
+    const auto unit = scene.store.spawn({.type=type});
+    rm::sim::UnitCatalog::TurretMountSpec mount;
+    mount.dual = true;
+    mount.muzzle = *weapon.visualMuzzleOffset;
+    mount.muzzle2 = *weapon.visualMuzzle2Offset;
+    scene.catalog.setTurretMount(type, mount);
+    rm::WeaponVisuals visuals;
+    visuals.materials.emplace_back().emitterLifetime = 1.0f;
+    visuals.definitions["twin:gun#fxmuzzleflash"] = {0};
+    rm::sim::Event shot{.kind=rm::sim::EventKind::WeaponFired, .unit=unit,
+        .at2={rm::sim::Fx::fromInt(2), {}, {}}, .visualId="Twin:Gun"};
+    std::vector<rm::Particle> particles;
+    auto& state = scene.combatEffectState;
+    rm::emitCombatEffects(particles, std::array{shot}, &visuals, &state);
+    shot.at2[0] = rm::sim::Fx::fromInt(-2);
+    shot.visualMuzzleIndex = 1;
+    rm::emitCombatEffects(particles, std::array{shot}, &visuals, &state);
+    scene.store.transforms()[unit.index].x = rm::sim::Fx::fromInt(10);
+    scene.updateCombatAttachments();
+    REQUIRE(state.bursts.size() == 2);
+    CHECK(state.bursts[0].position[0] == Catch::Approx(12));
+    CHECK(state.bursts[1].position[0] == Catch::Approx(8));
+}
+
 TEST_CASE("event emitters honour finite, unbounded and explicitly empty definitions", "[weapon-visuals]") {
     rm::WeaponVisuals visuals;
     rm::WeaponMaterial material;

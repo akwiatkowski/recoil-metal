@@ -2528,6 +2528,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                              mountTrunnionWorld(mount, transforms[slot],
                                                                 motions[slot], lastSecond))
                                     : std::array<Fx, 3>{},
+                                .visualMuzzleIndex = static_cast<std::uint8_t>(lastSecond),
                              });
                 ++fired;
                 if (weapon.bursts()) {
@@ -2834,6 +2835,7 @@ std::size_t fireWeapons(UnitStore& store, const UnitCatalog& catalog,
                                              mountTrunnionWorld(mount, transforms[slot],
                                                                 motions[slot], lastSecond))
                                     : std::array<Fx, 3>{},
+                                .visualMuzzleIndex = static_cast<std::uint8_t>(lastSecond),
                              });
             }
             // `HideMuzzle` (retail rack field): the muzzle bone hides when the
