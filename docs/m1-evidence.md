@@ -16,6 +16,8 @@ mise exec -- python3 tools/input_acceptance.py --binary "$b/recoil-metal" --map 
 mise exec -- make test-opening-ui BUILD="$b"
 # E: native upgrade and recovery after independent replay setups.
 mise exec -- make test-economy-ui BUILD="$b"
+# S: use a real scout and an unarmed enemy fixture.
+mise exec -- make test-scout-ui BUILD="$b"
 # P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
 for t in test-build-preview test-upgrade-ui test-guard-ui verify; do
   mise exec -- make "$t" BUILD="$b" GOLDEN_SHOT="$out/verdict.png" >"$out/$t.log" 2>&1
@@ -36,7 +38,7 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 02 | C cli, army; V seat lines | Explicit alternate configuration needs its own launch |
 | 03 | N `UEL0001` Move | Spawned player, not injected factory |
 | 04 | N per-product lines; G; C command_queue | Guard target and cancellation, not combat |
-| 05 | C orbit_camera, minimap | Geometry only; inspect WindowedSession.mm gestures |
+| 05 | S Shift-pan, wheel, minimap jump and orders | Both landings must match the requested world coordinates |
 | 06 | O `--opening-acceptance`; N AUTO MEX | O checks refusal without spending, second marker, foundation and increased mass income |
 | 07 | N `UEL0105 placed and completed UEB1101` | Completion, not just intake |
 | 08 | O `--opening-acceptance` | Verify valid ghost, matching accepted order and foundation, selection and engineer tray |
@@ -45,7 +47,7 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 11 | N T2 factory; E extractor; U | Native selection transfer and income after upgrade |
 | 12 | N Assist; R `assist 46 UEL0001`; C assist, match, reclaim | Direct repair/reclaim initially unproven |
 | 13 | E recovery from `hud-production.commands` at 405 s | Observe HUD shortage, pause the same job, build power, resume, finish original batch |
-| 14 | C fa_intel C-007/C-285; N scout | Manual reveal and retreat not covered |
+| 14 | S `--scout-acceptance` | Check contacts, world draws and minimap before sight, on arrival and during hidden movement |
 | 15 | N Attack; C unit_scenarios role test; V combat | N cancels before damage |
 | 16 | H; V attacker wave | Idle defeat is not defense |
 | 17 | H; C hud, fa_ui; R `construction 12 UEL0001` | Capture cannot answer for a player |

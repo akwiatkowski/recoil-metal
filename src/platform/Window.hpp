@@ -277,8 +277,8 @@ public:
     void clearGhost() noexcept;
     void setGhosts(std::span<const Renderer::GhostDraw> ghosts);
     void setBuildGrid(bool enabled) noexcept;
-    /// Native events for held-preview acceptance, with a deterministic polled cursor.
-    void sendMouseDrag(float pointX, float pointY, bool release = false);
+    /// Native gestures for input acceptance, with a deterministic polled cursor.
+    void sendMouseDrag(float pointX, float pointY, bool release = false, bool shift = false);
     void sendScroll(float points);
     void sendEscape();
 

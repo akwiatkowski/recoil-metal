@@ -1,5 +1,9 @@
 # Next wave — finish a human skirmish
 
+W1–W5 implemented; see [retest evidence](m1-assessment.md#wave-1-retests-not-a-three-run-certification).
+Next: investigate the separate native product timeouts before extending N
+for W6. Keep W7 independent. The table retains the original acceptance criteria.
+
 Start with one ticket. Read its rows in the [assessment](m1-assessment.md), [workflow contract](m1-workflows.md) and [evidence map](m1-evidence.md). IDs refer to M1. Use the [gate rules](milestones-acceptance.md). W1–W2 fix observed harness problems. W3–W9 address missing proof: reproduce before changing gameplay. Keep the existing golden. No new runner or dashboard needed.
 
 | Order | Priority / owner | IDs | Start here → done when |

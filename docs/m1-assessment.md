@@ -45,6 +45,13 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
   2.50 → 3.83 (11). The factory held job 2 at 40% progress during shortage,
   then resumed at full funding after a native ACU generator raised energy/s
   from 5 to 25. All 18 remaining tanks completed without reissue (13).
+- W5: `test-scout-ui` passed Shift-drag, zoom, minimap jump and both
+  right-click landings (05). The enemy became visible, disappeared on
+  retreat and moved unseen without a contact, world mesh or minimap pip (14).
+- Separate N reruns were not green. One timed out waiting for the UEL0201
+  to move 12 elmos (stage 4); another could not deactivate the window
+  (stage 0). Do not carry the initial N pass into certification. Run N on
+  a desktop with a second app available; retain the movement trace on failure.
 
 ## Harness failures, separate from gameplay
 

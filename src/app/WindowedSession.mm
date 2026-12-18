@@ -3305,6 +3305,7 @@ int runWindowed(const Session& session) {
         case Workflow::Opening: inputStage = 150; break;
         case Workflow::Extractor: inputStage = 200; break;
         case Workflow::Recovery: inputStage = 250; break;
+        case Workflow::Scout: inputStage = 300; break;
         }
         rm::sim::UnitId inputExtractor{};
         rm::sim::Mag initialMassRate{}, initialEnergyRate{};
@@ -3516,6 +3517,7 @@ int runWindowed(const Session& session) {
                 };
 #include "app/OpeningAcceptance.inc"
 #include "app/EconomyAcceptance.inc"
+#include "app/ScoutAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;

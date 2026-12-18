@@ -916,14 +916,15 @@ void Window::sendMouseClick(float pointX, float pointY, MouseButton button, bool
     impl_->view.injectingMouseClick = NO;
 }
 
-void Window::sendMouseDrag(float pointX, float pointY, bool release) {
+void Window::sendMouseDrag(float pointX, float pointY, bool release, bool shift) {
     const bool held = leftMouseHeld();
     const NSPoint point = [impl_->view convertPoint:
         NSMakePoint(pointX, impl_->view.bounds.size.height - pointY) toView:nil];
     NSEvent* event = [NSEvent mouseEventWithType:
         release ? NSEventTypeLeftMouseUp : held ? NSEventTypeLeftMouseDragged : NSEventTypeLeftMouseDown
-        location:point modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
-        windowNumber:impl_->window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1.0];
+        location:point modifierFlags:shift ? NSEventModifierFlagShift : 0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:impl_->window.windowNumber
+        context:nil eventNumber:0 clickCount:1 pressure:1.0];
     if (held && !release && impl_->injectedCursor) {
         CGEventRef raw = CGEventCreateCopy(event.CGEvent);
         CGEventSetDoubleValueField(raw, kCGMouseEventDeltaX, pointX - (*impl_->injectedCursor)[0]);
