@@ -129,7 +129,8 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
             const float3 view = normalize(cross(right, up));
             float3 across = cross(view, axis);
             across = dot(across, across) > 0.00001 ? normalize(across) : right;
-            corner3 = world + axis * (p.length * along) + across * (side * p.size * 0.5);
+            const float width = softStrip ? size : p.size;
+            corner3 = world + axis * (p.length * along) + across * (side * width * 0.5);
         } else {
             const float angle = p.rotation + p.rotationRate * t;
             const float2 rotated = float2(corner.x*cos(angle)-corner.y*sin(angle),
@@ -144,7 +145,10 @@ vertex ParticleOut particleVertex(uint vid [[vertex_id]],
     out.position = u.viewProjection * float4(corner3, 1.0);
     // Premultiplied, so scaling the whole thing by alpha is the correct fade for
     // both a translucent puff and an additive spark.
-    out.colour = float4(p.colour) * (textured ? 1.0 : alpha);
+    // Joined contrails fade out but never fade in at a seam. A nozzle is
+    // replaced on each tick, so its brightness stays steady between ticks.
+    const float stripAlpha = (p.flags & 2u) ? remaining * remaining : 1.0;
+    out.colour = float4(p.colour) * (textured ? 1.0 : softStrip ? stripAlpha : alpha);
     out.material = p.material;
     out.flags = p.flags;
     out.trailRange = float2(p.trailRange);
@@ -220,6 +224,12 @@ fragment float4 particleFragment(ParticleOut in [[stage_in]],
         if (blend == 4) return float4(colour.rgb * in.colour.rgb, colour.a);
         return float4(colour.rgb * colour.a * in.colour.rgb, colour.a);
 
+    }
+    if (in.length > 0) {
+        const float core = saturate(1.0 - abs(in.offset.x));
+        if (in.flags & 2u) return in.colour * core;
+        const float thrust = 1.0 - in.along;
+        return in.colour * (saturate(core - 0.5 * in.along) * thrust);
     }
     // Round, and soft at the edge. A square puff reads as a square, and a hard
     // circle reads as a coin; the falloff is what makes overlapping puffs merge

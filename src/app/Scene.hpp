@@ -91,6 +91,22 @@ extern rm::sim::TickRate gAppTickRate;
 /// once per scene build, it changes nothing in the sim, and P7.5 moves this code out.
 extern bool gInterpolate;
 
+/// Snapshots are packed by slot; a new generation must not inherit a bank or a trail.
+[[nodiscard]] inline const sim::Transform* snapshotTransform(const sim::Snapshot& snapshot,
+                                                              sim::UnitId id) {
+    const auto it = std::ranges::lower_bound(snapshot.units, id.index, {},
+                                             [](const auto& unit) { return unit.id.index; });
+    return it != snapshot.units.end() && it->id == id ? &it->transform : nullptr;
+}
+
+[[nodiscard]] inline InstancePlacement hullPlacement(const sim::Transform& transform) {
+    return {.position = {sim::fxToFloat(transform.x), sim::fxToFloat(transform.y),
+                         sim::fxToFloat(transform.z)},
+            .rotationX = sim::radiansFromBrad(transform.pitch),
+            .rotationY = sim::radiansFromBrad(transform.heading),
+            .rotationZ = sim::radiansFromBrad(transform.roll)};
+}
+
 // Everything the renderer needs to draw units, owned in one place.
 //
 // models and instances are held in deques, NOT vectors: the batches point into
@@ -107,8 +123,15 @@ struct UnitScene {
     [[nodiscard]] std::expected<float, const char*> trialAlignment(const rm::sim::Event& shot) const;
     void logTrialAlignment() const;
 
+    [[nodiscard]] const sim::Transform& visualHull(sim::UnitId id) const {
+        if (store.motion()[id.index].airWinged) {
+            if (const auto* pose = snapshotTransform(snapshotCurrent, id)) return *pose;
+        }
+        return store.transforms()[id.index];
+    }
+
     /// The posed tip of one weapon's muzzle. After the primary tip, indices
-    /// select the dual arm or linked exits. Tick consumers use the simulation pose. For a live
+    /// select the dual arm or linked exits. Tick consumers use the published hull. For a live
     /// frame, use the very instance sent to Metal, including its interpolated hull.
     [[nodiscard]] std::optional<std::array<float,3>> weaponMuzzle(rm::sim::UnitId id,
                                                                 std::string_view key,
@@ -238,13 +261,7 @@ struct UnitScene {
                     .position=drawnPose->position, .rotationX=drawnPose->rotationX,
                     .rotationY=drawnPose->rotationY, .rotationZ=drawnPose->rotationZ});
             }
-            const auto& transform = store.transforms()[id.index];
-            constexpr float radiansPerBrad = 6.283185307179586f / 65536;
-            return rm::boneWorldPosition({.translation=local}, {
-                .position={rm::sim::fxToFloat(transform.x),rm::sim::fxToFloat(transform.y),rm::sim::fxToFloat(transform.z)},
-                .rotationX=static_cast<float>(transform.pitch)*radiansPerBrad,
-                .rotationY=static_cast<float>(transform.heading)*radiansPerBrad,
-                .rotationZ=static_cast<float>(transform.roll)*radiansPerBrad});
+            return rm::boneWorldPosition({.translation=local}, hullPlacement(visualHull(id)));
         }
         return std::nullopt;
     }
@@ -343,7 +360,7 @@ struct UnitScene {
                 // `visualOrigin` — the EXACT posed muzzle, dual barrel and all,
                 // which no re-pose here could improve on. Deferring lets the
                 // trail start there rather than guessing which barrel fired.
-                if (mount.present && mount.weapon == wi
+                if (!def->airWinged && mount.present && mount.weapon == wi
                     && !separateExit(store.typeAt(id.index), wi, muzzleIndex)) return std::nullopt;
                 return weaponMuzzle(id, {}, firingExit(id, wi, static_cast<std::uint8_t>(muzzleIndex)),
                                     nullptr, static_cast<int>(wi));
@@ -1032,6 +1049,37 @@ struct UnitScene {
     void publish(rm::TickIndex tick) {
         std::swap(snapshotPrevious, snapshotCurrent);
         rm::sim::snapshotInto(store, tick, snapshotCurrent);
+        // Pose the presentation copy before interpolation. A positive turn
+        // (toward +X) lowers the right wing: the shader needs negative roll.
+        // Derive demand from the shortest yaw delta, never an unsigned roll.
+        for (auto& unit : snapshotCurrent.units) {
+            const auto* def = catalog.def(unit.type);
+            if (!def || !def->airWinged) continue;
+            const auto& motion = store.motion()[unit.id.index];
+            if (!motion.airborne || motion.attached) continue;
+            const auto* before = snapshotTransform(snapshotPrevious, unit.id);
+            if (!before) continue;
+            auto& hull = unit.transform;
+            if (snapshotPrevious.tick == tick) {
+                // A headless capture publishes the final tick again.
+                hull.pitch = before->pitch;
+                hull.roll = before->roll;
+                continue;
+            }
+            constexpr float radiansPerBrad = 6.283185307179586f / 65536;
+            const float turned = static_cast<std::int16_t>(hull.heading - before->heading)
+                                 * radiansPerBrad;
+            const float bank = static_cast<std::int16_t>(before->roll) * radiansPerBrad;
+            const float dt = gAppTickRate.secondsPerTick();
+            const float demand = std::clamp(-2.0f * def->airBankFactor * turned, -0.95f, 0.95f);
+            const float step = def->airKRoll * dt / (1.0f + def->airKRollDamping * dt);
+            hull.roll = sim::bradFromRadians(bank + std::clamp(demand - bank, -step, step));
+
+            const auto& v = motion.velocity;
+            const float speed = std::hypot(sim::fxToFloat(v[0]), sim::fxToFloat(v[2]));
+            const float pitch = -std::atan2(sim::fxToFloat(v[1]), std::max(speed, 1.0f));
+            hull.pitch = sim::bradFromRadians(std::clamp(pitch, -0.38f, 0.38f));
+        }
         ++snapshotRevision;
     }
 

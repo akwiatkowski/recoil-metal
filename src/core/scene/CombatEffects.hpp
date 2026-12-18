@@ -83,7 +83,7 @@ struct CombatCharge {
 /// Ranges in the most recent tick's particle output. They expire before the next
 /// compaction, so smoke already in flight never follows a later turret turn.
 struct CombatAttachment {
-    enum class Kind { Muzzle, Strike, Beam, BeamNodes };
+    enum class Kind { Muzzle, Strike, Beam, BeamNodes, Exhaust, Contrail };
     Kind kind;
     std::size_t first;
     std::size_t count;

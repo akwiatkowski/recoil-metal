@@ -884,6 +884,14 @@ struct UnitDef {
     /// which is what a collision box should be.
     float meshToElmos = 1.0f;
 
+    /// Display.MovementEffects air markers, resolved once against the fine mesh.
+    struct AircraftEmitter {
+        std::string bone;
+        bool contrail;
+        std::optional<std::array<float, 3>> offsetElmos;
+    };
+    std::vector<AircraftEmitter> aircraftEmitters;
+
     /// `Display.AnimationWalk` — the walk clip's VFS path, as authored. Empty
     /// when unstated, which is most of the corpus: bots that ship one declare
     /// it (the UEF ACU's is `uel0001_a001.sca` — no "walk" in the name for a

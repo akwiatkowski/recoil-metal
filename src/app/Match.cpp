@@ -1,4 +1,5 @@
 #include "app/Match.hpp"
+#include "app/AircraftEffects.hpp"
 #include "core/scene/CombatEffects.hpp"
 #include "core/scene/ProjectileFx.hpp"
 
@@ -2501,6 +2502,14 @@ void UnitScene::poseCombatParticles(std::span<rm::Particle> frame) const {
     if (traceMotion) trace.emplace(*this, frame);
     using Kind = rm::CombatAttachment::Kind;
     for (const auto& binding : combatEffectState.attachments) {
+        if (binding.kind == Kind::Exhaust || binding.kind == Kind::Contrail) {
+            if (const auto where = drawnAt(binding.owner)) {
+                const auto& pose = drawScratch[where->batch][where->instance];
+                poseAircraftStrip(frame[binding.first], binding,
+                                  {pose.position, pose.rotationX, pose.rotationY, pose.rotationZ});
+            }
+            continue;
+        }
         auto from = binding.from;
         auto to = binding.to;
         if (binding.kind != Kind::Strike) {

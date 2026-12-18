@@ -921,6 +921,10 @@ void resolveMuzzleBones(rm::unitdef::UnitDef& def, const rm::Model& model) {
                                    bone.globalOffset[1] * def.meshToElmos,
                                    bone.globalOffset[2] * def.meshToElmos};
     };
+    for (auto& marker : def.aircraftEmitters) {
+        if (const auto* bone = weaponBone(model, marker.bone))
+            marker.offsetElmos = offset(*bone);
+    }
     for (rm::unitdef::Weapon& weapon : def.weapons) {
         if (weapon.muzzleBone.empty()) {
             continue;

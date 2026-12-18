@@ -1044,6 +1044,29 @@ std::expected<unitdef::UnitDef, lua::ParseError> load(std::string_view source,
         // would be inventing content.
         def.meshToElmos = numberOr(*display, "UniformScale", 1.0f) * scmap::kElmosPerOgrid;
 
+        if (def.canFly) {
+            // Some blueprints name the same nozzle in both exhaust lists.
+            const auto addBones = [&](const lua::Value* bones, bool contrail) {
+                if (!bones) return;
+                for (const auto& bone : bones->items) {
+                    if (bone.text.empty()) continue;
+                    const auto duplicate = [&](const auto& marker) {
+                        return marker.bone == bone.text && marker.contrail == contrail;
+                    };
+                    if (std::ranges::none_of(def.aircraftEmitters, duplicate))
+                        def.aircraftEmitters.push_back({bone.text, contrail, std::nullopt});
+                }
+            };
+            addBones(display->path("MovementEffects", "BeamExhaust", "Bones"), false);
+            if (const auto* effects = display->path("MovementEffects", "Air", "Effects")) {
+                for (const auto& effect : effects->items) {
+                    if (effect.stringAt("Type").value_or("").contains("Exhaust"))
+                        addBones(effect.find("Bones"), false);
+                }
+            }
+            addBones(display->path("MovementEffects", "Air", "Contrails", "Bones"), true);
+        }
+
         // The walk clip is DECLARED, not discovered: bots whose cycles are
         // numbered (`uel0001_a001.sca`) are invisible to a name scan, which is
         // why this field exists at all.
