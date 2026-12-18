@@ -104,7 +104,7 @@ BAR_FLAGS = $(if $(BAR_GAME),--game "$(BAR_GAME)",) --map "$(BAR_RUNTIME_MAP)" -
 .PHONY: help build configure test test-sanity verify golden play play-from watch run run-fa \
         view-bar skirmish battle match shot-fa shot-bar bench bench-fa bench-gl clean check-fa \
         check-bar check-ai ai ai-play ai-report ai-sanity ai-matrix ai-matrix-report shot-ui \
-        shot-engineer demo all-units unit-icons
+        shot-engineer test-battle-captures demo all-units unit-icons
 
 help:
 	@echo 'recoil-metal — make targets'
@@ -144,6 +144,7 @@ help:
 	@echo '  shot-bar        the same for the Recoil path'
 	@echo '  shot-ui         a commander selected: the build panel and minimap in frame'
 	@echo '  shot-engineer   the same for an engineer, which a scripted match never builds'
+	@echo '  test-battle-captures  check mirrored SCMP_009 fights and write a contact sheet'
 	@echo
 	@echo '  bench-fa        offscreen benchmark on the Supreme Commander map'
 	@echo '  bench           offscreen benchmark on the Recoil map'
@@ -591,6 +592,11 @@ trial-shot: build check-fa
 	  --trial-count $(TRIAL_N) --trial-foes $(TRIAL_FOES) --trial-gap $(TRIAL_GAP) \
 	  --play $(SECONDS) --select-type $(TRIAL) --look $(TRIAL_LOOK) --screenshot $(SHOT) $(SHOT_SIZE)
 	@echo "  wrote $(SHOT)"
+
+# Uses the existing binary so the same check can inspect different builds.
+test-battle-captures: check-fa
+	mise exec -- python3 tools/capture_battles.py "$(BIN)" "$(FA_MAP)" \
+	  "$(FA_ROOT)/gamedata" "$(BUILD)/battle-captures"
 
 # Moments of ONE battle, captured. The match is deterministic, so re-running to a later
 # second is scrubbing the same fight forward — which is what makes this retry-friendly by

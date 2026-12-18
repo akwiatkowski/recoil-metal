@@ -1666,24 +1666,21 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
     }
     middleX /= static_cast<float>(starts.size());
     middleZ /= static_cast<float>(starts.size());
-    // Brads from radians: the full turn is the identity by unsigned wraparound.
-    constexpr float kTurn = static_cast<float>(rm::sim::kBradFullTurn)
-                          / (2.0f * std::numbers::pi_v<float>);
-    // The crowd sits off the trial unit's nose, not dead ahead: a turret that
-    // never leaves rest is indistinguishable from a frozen one, and the point
-    // of the stage is watching it track.
-    constexpr float kLateral = 0.6f;
-    const rm::Brad faceAway =
-        static_cast<rm::Brad>(std::atan2(gapElmos, gapElmos * kLateral) * kTurn);
-    const rm::Brad faceHome =
-        static_cast<rm::Brad>(std::atan2(-gapElmos, -gapElmos * kLateral) * kTurn);
+    // A negative gap rotates the whole formation half a turn, including the
+    // lanes. Use the sim bearing: casting a negative float to Brad is undefined.
+    const float direction = gapElmos < 0.0f ? -1.0f : 1.0f;
+    const float gapZ = gapElmos * 0.6f;
+    const rm::Brad faceAway = rm::sim::fxBearing(rm::sim::fxFromFloat(gapElmos),
+                                                 rm::sim::fxFromFloat(gapZ));
+    const rm::Brad faceHome = static_cast<rm::Brad>(faceAway + rm::sim::kBradHalfTurn);
     const std::string trialPath =
         "/units/" + std::string{unitId} + "/" + std::string{unitId} + "_unit.bp";
     std::size_t stood = 0;
     std::optional<rm::sim::UnitId> firstTrial;
     for (std::size_t i = 0; i < count; ++i) {
         if (const auto id = spawnUnit(scene, content, field, trialPath,
-                                      {middleX + static_cast<float>(i) * 25.0f, 0.0f, middleZ},
+                                      {middleX + direction * static_cast<float>(i) * 25.0f,
+                                       0.0f, middleZ},
                                       home, faceAway)) {
             if (!firstTrial) firstTrial = *id;
             ++stood;
@@ -1708,8 +1705,8 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
             std::size_t boarded = 0;
             for (std::size_t i = 0; i < 4; ++i) {
                 const auto cargo = spawnUnit(scene, content, field, cargoPath,
-                    {middleX + 25.0f + static_cast<float>(i) * 8.0f, 0.0f,
-                     middleZ - 40.0f},
+                    {middleX + direction * (25.0f + static_cast<float>(i) * 8.0f), 0.0f,
+                     middleZ - direction * 40.0f},
                     home, faceAway);
                 if (!cargo) continue;
                 boarded += submitCommand(scene, rm::sim::CommandIssue{
@@ -1744,8 +1741,8 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
         const float lane = static_cast<float>(i % 4) * 26.0f;
         const float rank = static_cast<float>(i / 4) * 26.0f;
         if (spawnUnit(scene, content, field, path,
-                      {middleX + gapElmos + lane, 0.0f,
-                       middleZ + gapElmos * kLateral + rank},
+                      {middleX + gapElmos + direction * lane, 0.0f,
+                       middleZ + gapZ + direction * rank},
                       *away, faceHome)) {
             ++crowded;
         }

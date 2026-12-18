@@ -103,6 +103,39 @@ struct Scenario {
 
 } // namespace
 
+TEST_CASE("a west trial rotates both formations and keeps them facing one another",
+          "[trial][turret]") {
+    const std::array starts{rm::mapinfo::StartPosition{.x = 400.0f, .z = 400.0f}};
+    std::vector<rm::sim::Transform> east;
+    for (const float gap : {90.0f, -90.0f}) {
+        Scenario job;
+        job.scene.armies[1].faction = rm::sim::Faction::Uef;
+        for (const char* name : {"test_gunner", "UEL0101", "UEL0105"}) {
+            rm::unitdef::UnitDef def;
+            def.name = name;
+            def.motion = rm::unitdef::MotionType::Land;
+            def.health = rm::sim::Mag::fromInt(100);
+            job.registerType(def);
+        }
+        rm::app::stageTrial(job.scene, job.field, starts, job.content, "test_gunner", 2, 3, gap);
+        const auto poses = job.scene.store.transforms();
+        REQUIRE(poses.size() == 7); // two gunners, two scouts, three engineers
+        const auto dx = poses[2].x - poses[0].x;
+        CHECK(rm::sim::fxSin(poses[0].heading) * dx > rm::sim::Fx{});
+        CHECK(rm::sim::fxSin(poses[2].heading) * dx < rm::sim::Fx{});
+        if (gap > 0) {
+            east.assign(poses.begin(), poses.end());
+            continue;
+        }
+        for (std::size_t i = 0; i < poses.size(); ++i) {
+            CHECK(poses[i].x + east[i].x == rm::sim::Fx::fromInt(800));
+            CHECK(poses[i].z + east[i].z == rm::sim::Fx::fromInt(800));
+            CHECK(static_cast<rm::Brad>(poses[i].heading - east[i].heading)
+                  == rm::sim::kBradHalfTurn);
+        }
+    }
+}
+
 TEST_CASE("retail land factories upgrade through both tiers using build tray actions",
           "[corpus][upgrade-chain][headless-ui]") {
     const auto root = corpusRoot();
