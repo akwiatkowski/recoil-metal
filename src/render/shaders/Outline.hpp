@@ -671,8 +671,13 @@ fragment ShieldPixel shieldFragment(ShieldOut in [[stage_in]], constant Uniforms
     const float t = along > halfChord ? along - halfChord : along + halfChord;
     if (t <= 0) discard_fragment();
     const float4 clip = u.viewProjection * float4(u.cameraPosition + ray * t, 1);
-    // A single, low-opacity layer keeps units visible under overlapping domes.
-    const float4 tint = float4(0.20, 0.75, 1.0, 0.12 * coverage);
+    // Schlick (1994), Fresnel approximation. The half chord divided by
+    // radius is |N.V| on a sphere. Leave the centre nearly transparent.
+    const float grazing = 1.0 - saturate(halfChord / in.radius);
+    const float rim = powr(grazing, 5.0);
+    // Art direction: cyan glass with a narrow, ice-white luminous rim.
+    const float3 colour = mix(float3(0.10, 0.48, 0.88), float3(0.72, 1.4, 1.8), rim);
+    const float4 tint = float4(colour, (0.055 + 0.63 * rim) * coverage);
     return ShieldPixel{tint, clip.z / clip.w};
 }
 )MSL";
