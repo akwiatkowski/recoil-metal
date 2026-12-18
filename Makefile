@@ -595,6 +595,13 @@ trial-shot: build check-fa
 	@echo "  wrote $(SHOT)"
 
 # Uses the existing binary so the same check can inspect different builds.
+# Keep the previous binary's captures outside the directory regenerated below.
+BATTLE_BASELINE ?= $(BUILD)/presentation-baseline
+.PHONY: compare-battles
+compare-battles:
+	mise exec -- python3 tools/compare_battles.py "$(BATTLE_BASELINE)" \
+	    "$(BUILD)/battle-captures" "$(BUILD)/battle-diffs"
+
 test-battle-captures: check-fa
 	mise exec -- python3 tools/capture_battles.py "$(BIN)" "$(FA_MAP)" \
 	  "$(FA_ROOT)/gamedata" "$(BUILD)/battle-captures"
