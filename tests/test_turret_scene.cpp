@@ -262,6 +262,56 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     CHECK((*rest)[2] == Approx(106.0f));
 }
 
+TEST_CASE("a dwelling beam points from the moving gun to its live endpoint", "[turret][trial-aim]") {
+    rm::app::UnitScene scene;
+    auto& tank = scene.definitions.emplace_back(turretTank());
+    auto& gun = tank.weapons.front();
+    gun.beam = true;
+    tank.meshToElmos = 1;
+    auto& model = scene.models.emplace_back(turretModel());
+    // Offset the gun six elmos above the hull and make it longer than
+    // the distance it must travel along the floor to meet the target.
+    model.bones[1].globalOffset = model.bones[2].globalOffset = {0,6,0};
+    model.bones[3].globalOffset = {0,6,8};
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), 1.0f);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    scene.batches.push_back({.model=&model, .turretAim=rig.rig, .turretWeapon=0});
+    scene.setBatchForType(type, 0);
+    rm::app::publishTurretMount(scene, type, 1);
+    const auto shooter = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(tank.health)});
+    const auto target = scene.store.spawn({.type=type, .transform={.z=rm::sim::Fx::fromInt(8)},
+                                           .health=rm::sim::initialHealth(tank.health)});
+    rm::sim::Event shot{.kind=rm::sim::EventKind::BeamFired, .unit=shooter, .instigator=target,
+                         .at=rm::test::at(0,0,8), .visualWeaponIndex=0};
+    scene.events.emit(shot);
+    scene.publish(1);
+    scene.advanceSecondaryTurrets(0);
+    scene.gatherForDrawing();
+    auto tip = scene.combatVisualEvent(shot).at2;
+    // 6:8:10 triangle, with the tip 80% of the way along the ray.
+    CHECK(rm::sim::fxToFloat(tip[1]) == Approx(1.2f).margin(0.001f));
+    CHECK(rm::sim::fxToFloat(tip[2]) == Approx(6.4f).margin(0.001f));
+    scene.combatEffectState.beams.push_back({.owner=shooter, .target=target, .weaponIndex=0});
+    scene.store.transforms()[target.index].z = {};
+    scene.store.transforms()[target.index].x = rm::sim::Fx::fromInt(8);
+    scene.events.beginFrame(1);
+    scene.publish(2);
+    scene.advanceSecondaryTurrets(1);
+    scene.updateCombatAttachments();
+    scene.gatherForDrawing();
+    const auto& beam = scene.combatEffectState.beams.front();
+    CHECK(beam.from[0] == Approx(6.4f).margin(0.001f));
+    CHECK(beam.from[1] == Approx(1.2f).margin(0.001f));
+    CHECK(beam.to[0] == Approx(8));
+    const auto& instance = scene.batches.front().instances.front();
+    const auto error = instance.barrelAlignmentErrorDegrees(
+        rig.rig, 2, {0,6,0}, {0,6,8}, {8,-6,0});
+    REQUIRE(error);
+    CHECK(*error < 0.05f);
+}
+
 TEST_CASE("a secondary under a turned torso fires down the drawn bore on its first tick",
           "[turret][trial-aim]") {
     rm::app::UnitScene scene;

@@ -88,9 +88,7 @@ struct FiringBarrel {
 };
 
 static std::expected<FiringBarrel, const char*>
-firingBarrel(const UnitScene& scene, const sim::Event& shot) {
-    const auto id = shot.unit;
-    const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
+firingBarrel(const UnitScene& scene, sim::UnitId id, std::size_t wi, std::uint8_t muzzleIndex) {
     if (!scene.store.alive(id)) return std::unexpected("retired-shooter");
     const auto type = scene.store.typeAt(id.index);
     const auto* def = scene.catalog.def(type);
@@ -106,9 +104,9 @@ firingBarrel(const UnitScene& scene, const sim::Event& shot) {
     std::size_t bone;
     if (wi < turrets.rackMuzzles.size() && !turrets.rackMuzzles[wi].empty()) {
         const auto& exits = turrets.rackMuzzles[wi];
-        bone = exits[scene.firingExit(id, wi, shot.visualMuzzleIndex) % exits.size()];
+        bone = exits[muzzleIndex % exits.size()];
     } else {
-        const bool second = shot.visualMuzzleIndex == 1 && gun.visualMuzzle2Offset;
+        const bool second = muzzleIndex == 1 && gun.visualMuzzle2Offset;
         const auto* muzzle = weaponBone(*rig.model, second ? gun.turretDualMuzzleBone : gun.muzzleBone);
         if (!muzzle) return std::unexpected("missing-muzzle");
         bone = static_cast<std::size_t>(muzzle - bones.data());
@@ -135,6 +133,14 @@ firingBarrel(const UnitScene& scene, const sim::Event& shot) {
                                                     : rig.turretAim.pitchPivot;
     auto tip = bones[bone].globalOffset;
     if (tip == base) return std::unexpected("point-muzzle");
+    // A separate aim marker may sit within export precision of its pivot.
+    // Use its authored +Z frame as resolveTurretAim does, not the direction
+    // of a few microunits of round-off. The physical exit remains unchanged.
+    constexpr float markerToleranceMesh = 0.001f;
+    if (std::hypot(tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]) < markerToleranceMesh) {
+        const auto forward = rotateByQuaternion(bones[bone].globalRotation, {0, 0, 1});
+        for (std::size_t i = 0; i < tip.size(); ++i) tip[i] = base[i] + forward[i];
+    }
     auto yaw = joint;
     while (yaw && !(turrets.joints[yaw - 1].axis & kTurretYawBone))
         yaw = turrets.joints[yaw - 1].parent;
@@ -153,15 +159,13 @@ BuilderAimAngles UnitScene::primaryPose(sim::UnitId id) const {
 }
 
 static BuilderAimAngles launchAngles(const UnitScene& scene, const FiringBarrel& barrel,
-                                     const sim::Event& shot) {
+                                     sim::UnitId id, const std::array<float, 3>& direction) {
     // A shell's tangent is a vector, not a distant point. In particular it
     // already includes gravity compensation and lead. Do not subtract the
     // trunnion's position from it a second time.
-    auto orientation = hullPlacement(scene.visualHull(shot.unit));
+    auto orientation = hullPlacement(scene.visualHull(id));
     orientation.position = {};
-    const auto& velocity = shot.launchVelocity;
-    auto local = builderTargetInModel({sim::fxToFloat(velocity[0]), sim::fxToFloat(velocity[1]),
-                                      sim::fxToFloat(velocity[2])}, orientation);
+    auto local = builderTargetInModel(direction, orientation);
     const auto& rig = barrel.rig.turretAim;
     const auto& joints = barrel.rig.secondaryTurrets.joints;
     const auto& pitchAxis = barrel.pitch ? joints[barrel.pitch - 1].direction : rig.pitchAxis;
@@ -170,13 +174,13 @@ static BuilderAimAngles launchAngles(const UnitScene& scene, const FiringBarrel&
         // A turret on an arm or torso inherits that part's rotation. Compose
         // inverse parent rotations from the barrel out, so the outside
         // rotation is undone first when the product acts on the tangent.
-        const auto primary = scene.primaryPose(shot.unit);
+        const auto primary = scene.primaryPose(id);
         BoneTransform inverse;
         for (auto index = joints[barrel.yaw - 1].parent; index != 0;) {
             const auto& joint = joints[index - 1];
             if (!joint.slide) {
                 const auto& pose = joint.weapon == barrel.rig.turretWeapon ? primary
-                    : scene.secondaryAim.at(shot.unit.index).byWeapon[joint.weapon].current;
+                    : scene.secondaryAim.at(id.index).byWeapon[joint.weapon].current;
                 inverse = rotateJoint(inverse, {}, joint.direction, -joint.rotation(pose));
             }
             index = joint.parent;
@@ -190,6 +194,60 @@ static BuilderAimAngles launchAngles(const UnitScene& scene, const FiringBarrel&
     auto bore = barrel.tip;
     for (std::size_t i = 0; i < bore.size(); ++i) bore[i] -= barrel.base[i];
     return aimAlong(bore, local, yawAxis, pitchAxis);
+}
+
+static void aimBarrel(UnitScene& scene, const FiringBarrel& barrel, sim::UnitId id,
+                      const std::array<float, 3>& direction) {
+    const auto angles = launchAngles(scene, barrel, id, direction);
+    // Bind to the actual hinges, not the label or even the weapon slot.
+    // Overcharge can borrow the main gun. Linked barrels can share just yaw.
+    const auto& joints = barrel.rig.secondaryTurrets.joints;
+    const auto primary = barrel.rig.turretWeapon;
+    const auto yawOwner = barrel.yaw ? joints[barrel.yaw - 1].weapon : primary;
+    const auto pitchOwner = barrel.pitch ? joints[barrel.pitch - 1].weapon : primary;
+    if (yawOwner == primary || pitchOwner == primary) {
+        auto [it, inserted] = scene.launchPoses.try_emplace(id.index);
+        auto& pose = it->second;
+        if (inserted) pose = {id, simulatedAim(scene.store.motion()[id.index])};
+        if (yawOwner == primary) pose.angles.yaw = angles.yaw;
+        if (pitchOwner == primary) pose.angles.pitch = angles.pitch;
+    }
+    if (yawOwner != primary || pitchOwner != primary) {
+        auto& poses = scene.secondaryAim.at(id.index).byWeapon;
+        if (yawOwner != primary) poses[yawOwner].current.yaw = angles.yaw;
+        if (pitchOwner != primary) poses[pitchOwner].current.pitch = angles.pitch;
+    }
+}
+
+static void aimBeam(UnitScene& scene, sim::UnitId id, int weapon, std::uint8_t muzzle,
+                    const std::array<float, 3>& target) {
+    const auto barrel = firingBarrel(scene, id, static_cast<std::size_t>(weapon), muzzle);
+    if (!barrel) return;
+    // Unlike a projectile, a beam has a fixed endpoint. Its direction
+    // changes when the gun traverses. Recompute from the posed trunnion
+    // (tip - barrel length * direction) so long guns don't oscillate.
+    const auto& tip = barrel->rig.model->bones[barrel->bone].globalOffset;
+    const auto& base = barrel->base;
+    const auto type = scene.store.typeAt(id.index);
+    const float scale = type < scene.typeScale.size() ? scene.typeScale[type] : 1.0f;
+    const float length = scale * std::hypot(tip[0]-base[0], tip[1]-base[1], tip[2]-base[2]);
+    auto pivot = hullPlacement(scene.visualHull(id)).position;
+    // Bound the parallax solve to four passes; centred pivots converge in two.
+    constexpr int maxPasses = 4;
+    for (int pass = 0; pass < maxPasses; ++pass) {
+        const std::array<float, 3> direction{target[0] - pivot[0], target[1] - pivot[1],
+                                             target[2] - pivot[2]};
+        const float distance = std::hypot(direction[0], direction[1], direction[2]);
+        if (distance == 0) return;
+        aimBarrel(scene, *barrel, id, direction);
+        if (pass + 1 == maxPasses) return;
+        const auto from = scene.weaponMuzzle(id, {}, muzzle, nullptr, weapon);
+        if (!from) return;
+        auto previous = pivot;
+        for (std::size_t i = 0; i < pivot.size(); ++i)
+            pivot[i] = (*from)[i] - direction[i] * (length / distance);
+        if (pivot == previous) return;
+    }
 }
 
 void UnitScene::publishLaunchPoses() {
@@ -214,17 +272,28 @@ void UnitScene::publishLaunchPoses() {
         ++it;
     }
 
+    // Existing beams are updated before new releases, so a retargeted beam
+    // always wins over the previous tick's endpoint.
+    for (const auto& beam : combatEffectState.beams) {
+        auto target = beam.to;
+        if (store.alive(beam.target)) target = hullPlacement(store.transforms()[beam.target.index]).position;
+        aimBeam(*this, beam.owner, beam.weaponIndex, beam.muzzleIndex, target);
+    }
     for (const auto& shot : events.all()) {
-        if (shot.kind != sim::EventKind::WeaponFired || !store.alive(shot.unit)
-            || shot.launchVelocity == std::array<sim::Fx, 3>{}) continue;
+        if (shot.kind != sim::EventKind::WeaponFired && shot.kind != sim::EventKind::BeamFired) continue;
+        if (shot.visualWeaponIndex < 0 || !store.alive(shot.unit)) continue;
         const auto type = store.typeAt(shot.unit.index);
-        const auto batch = batchOf(type);
         const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
-        if (batch >= batches.size()) continue;
-        const auto barrel = firingBarrel(*this, shot);
+        const auto muzzle = firingExit(shot.unit, wi, shot.visualMuzzleIndex);
+        if (shot.kind == sim::EventKind::BeamFired) {
+            aimBeam(*this, shot.unit, shot.visualWeaponIndex, muzzle,
+                    {sim::fxToFloat(shot.at[0]), sim::fxToFloat(shot.at[1]), sim::fxToFloat(shot.at[2])});
+            continue;
+        }
+        if (shot.launchVelocity == std::array<sim::Fx, 3>{}) continue;
+        const auto barrel = firingBarrel(*this, shot.unit, wi, muzzle);
         if (!barrel) continue;
         const auto& gun = catalog.def(type)->weapons[wi];
-        const auto tracking = simulatedAim(store.motion()[shot.unit.index]);
         // A direct primary already passed the simulation's bore gate. The
         // physical exit can differ when a rack has a separate aim marker.
         if (gun.arc == unitdef::BallisticArc::None && !catalog.def(type)->airWinged
@@ -233,25 +302,9 @@ void UnitScene::publishLaunchPoses() {
             launchPoses.erase(shot.unit.index);
             continue;
         }
-        const auto angles = launchAngles(*this, *barrel, shot);
-        // Bind to the actual hinges, not the label or even the weapon slot.
-        // Overcharge often borrows the main gun; linked racks can contribute
-        // a separate trunnion to an otherwise shared yaw ring.
-        const auto& joints = barrel->rig.secondaryTurrets.joints;
-        const auto primary = barrel->rig.turretWeapon;
-        const auto yawOwner = barrel->yaw ? joints[barrel->yaw - 1].weapon : primary;
-        const auto pitchOwner = barrel->pitch ? joints[barrel->pitch - 1].weapon : primary;
-        if (yawOwner == primary || pitchOwner == primary) {
-            auto& pose = launchPoses[shot.unit.index];
-            pose = {shot.unit, tracking};
-            if (yawOwner == primary) pose.angles.yaw = angles.yaw;
-            if (pitchOwner == primary) pose.angles.pitch = angles.pitch;
-        }
-        if (yawOwner != primary || pitchOwner != primary) {
-            auto& poses = secondaryAim.at(shot.unit.index).byWeapon;
-            if (yawOwner != primary) poses[yawOwner].current.yaw = angles.yaw;
-            if (pitchOwner != primary) poses[pitchOwner].current.pitch = angles.pitch;
-        }
+        const auto& velocity = shot.launchVelocity;
+        aimBarrel(*this, *barrel, shot.unit, {sim::fxToFloat(velocity[0]), sim::fxToFloat(velocity[1]),
+                                             sim::fxToFloat(velocity[2])});
     }
 
     copyLaunchPoses();
@@ -279,7 +332,7 @@ trialBore(const UnitScene& scene, const sim::Event& shot) {
         return std::array{sim::fxToFloat(shot.visualBarrel[0]), sim::fxToFloat(shot.visualBarrel[1]),
                           sim::fxToFloat(shot.visualBarrel[2])};
     }
-    const auto barrel = firingBarrel(scene, shot);
+    const auto barrel = firingBarrel(scene, id, wi, scene.firingExit(id, wi, shot.visualMuzzleIndex));
     if (!barrel) return std::unexpected(barrel.error());
     auto [rig, bone, flags, joint, pitch, yaw, base, tip] = *barrel;
 
