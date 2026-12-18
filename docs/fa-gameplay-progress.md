@@ -105,6 +105,18 @@ two-process comparison; no network code is needed for that experiment.
   update no longer passes old contacts to a new viewer after snapshot restore.
   Same-tick swaps and out-of-range alliances remain separate cases.
 
+### Gameplay host audit (WP-07/08)
+
+| Entry | Live owner | Boundary |
+|---|---|---|
+| `--mods` → `gActiveMods` | `makeMatchRunner` → `FafAi::setActiveMods` under `--ai-faf` | AI imports only. Neither player orders nor unit scripts run in that VM. |
+| Script command dispatch | `Match.cpp` binds `match.scriptTasks` to `scene.enhancementTasks`; `dispatchCommands` passes it through to the sim | Native `EnhancementTasks`, not the Lua task registry. |
+| `ScriptHost::registerTask` | `tests/test_script_task.cpp` explicitly constructs and registers Lua tasks | Hook concatenation and task callbacks are tested here. A successful task fixture does not establish that arbitrary units or mods run in a match. |
+
+Keep AI decisions on the command path and gameplay threads on the simulation
+clock. A hosted unit must demonstrate an observable effect from its own script
+in `advanceMatch`, including cleanup on early death and slot reuse.
+
 ### Remaining work by outcome
 
 Each row names the next comparison, not a request to rebuild the subsystem.
