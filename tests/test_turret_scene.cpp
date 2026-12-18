@@ -142,8 +142,10 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
             .health = rm::sim::initialHealth(tank.health)});
     };
     const auto shooter = spawn(100, 0, 100);
-    const auto west = spawn(50, 2, 100);
-    const auto east = spawn(150, 2, 100);
+    // The simulated projectile crosses the target two elmos above its feet,
+    // level with these scaled trunnions.
+    const auto west = spawn(50, 0, 100);
+    const auto east = spawn(150, 0, 100);
     const auto high = spawn(104, 54, 150);
     scene.store.motion()[shooter.index].turretYaw = rm::sim::kBradQuarterTurn;
     scene.store.health()[shooter.index].automaticTargets = {east, west, east, high, east};
@@ -207,6 +209,111 @@ TEST_CASE("independent mounts slew by weapon and pose the matching flash and mes
     REQUIRE(rest);
     CHECK((*rest)[0] == Approx(104.0f));
     CHECK((*rest)[2] == Approx(106.0f));
+}
+
+TEST_CASE("secondary guns track the simulated shot through a moving contact",
+          "[turret][multi-mount][tracking]") {
+    using rm::sim::Fx;
+    rm::app::UnitScene scene;
+    scene.armies = rm::sim::freeForAll(2);
+    auto& tank = scene.definitions.emplace_back(turretTank());
+    auto& model = scene.models.emplace_back(turretModel());
+    tank.meshToElmos = 1.0f;
+    model.bones.insert(model.bones.end(), {
+        {.name = "Ring", .parent = 0, .globalOffset = {0, 1, 0}},
+        {.name = "Gun", .parent = 4, .globalOffset = {0, 1, 0}},
+        {.name = "Tip", .parent = 5, .globalOffset = {0, 1, 3}},
+    });
+    auto gun = tank.weapons.front();
+    gun.label = "Secondary";
+    gun.turretYawBone = "Ring";
+    gun.turretPitchBone = "Gun";
+    gun.muzzleBone = "Tip";
+    gun.turretYawSpeedRadPerSecond = gun.turretPitchSpeedRadPerSecond =
+        std::numbers::pi_v<float> / rm::app::gAppTickRate.secondsPerTick();
+    SECTION("a slower shell leads even when both hulls travel together") {
+        gun.muzzleVelocityElmosPerSecond = 65.f;
+    }
+    SECTION("a zero flight-time weapon does not lead") { gun.muzzleVelocityElmosPerSecond = 0.f; }
+    SECTION("an arced shot elevates the bore above the moving target") {
+        gun.arc = rm::unitdef::BallisticArc::Low;
+    }
+    SECTION("a beam lands now, at the unled endpoint") { gun.beam = true; }
+    SECTION("the authored lead opt-out is respected") { gun.leadTarget = false; }
+    SECTION("the radar track leads from the blip, not the hull") {
+        tank.radarRadiusElmos = 400.0f;
+        gun.maxRange = Fx::fromInt(400);
+        scene.intel.configure(2, Fx::fromInt(512), Fx::fromInt(512),
+                              rm::sim::VisionStyle::ForgedAlliance);
+    }
+    tank.weapons.push_back(gun);
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank, rm::app::gAppTickRate);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), tank.meshToElmos);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    scene.batches.emplace_back(rm::UnitBatch{
+        .model = &model, .turretAim = std::move(rig.rig), .turretWeapon = rig.weapon,
+        .secondaryTurrets = std::move(rig.secondaryTurrets),
+    });
+    scene.setBatchForType(type, 0);
+    rm::app::publishTurretMount(scene, type, tank.meshToElmos);
+    const auto spawn = [&](int army, int z) {
+        return scene.store.spawn({.type = type,
+            .transform = {.x = Fx::fromInt(200), .z = Fx::fromInt(z)},
+            .motion = rm::app::motionFor(tank, army), .health = rm::sim::initialHealth(tank.health)});
+    };
+    const auto shooter = spawn(0, 200);
+    const auto target = spawn(1, 300);
+    scene.store.motion()[shooter.index].stepX = Fx::fromInt(4);
+    scene.store.motion()[target.index].stepX = Fx::fromInt(4);
+    if (scene.intel.active()) {
+        scene.intel.update(scene.store, scene.catalog, scene.armies, nullptr);
+        REQUIRE(rm::sim::contactKindForUnit(0, target.index, scene.store, scene.catalog,
+                                            scene.armies, scene.intel) == rm::sim::ContactKind::Radar);
+    }
+
+    // Predict before a shot exists, then use fireWeapons as the independent
+    // reference, including its muzzle height, flight time and radar error.
+    constexpr rm::TickIndex tick = 3;
+    scene.store.health()[shooter.index].automaticTargets = {{}, target};
+    scene.publish(tick);
+    scene.advanceSecondaryTurrets(tick);
+    const auto predicted = scene.weaponMuzzle(shooter, {}, 0, nullptr, 1);
+    REQUIRE(predicted);
+    scene.events.beginFrame(tick);
+    rm::sim::fireWeapons(scene.store, scene.catalog, scene.armies, scene.projectiles,
+                         rm::app::gAppTickRate, &scene.events,
+                         scene.intel.active() ? &scene.intel : nullptr, nullptr, tick);
+    const auto shots = scene.events.all();
+    const auto fired = std::ranges::find_if(shots, [&](const auto& shot) {
+        return shot.unit == shooter && shot.visualWeaponIndex == 1;
+    });
+    REQUIRE(fired != shots.end());
+    const auto& direction = gun.beam ? fired->at : fired->launchVelocity;
+    const float dx = rm::sim::fxToFloat(direction[0]) - (gun.beam ? 200.f : 0.f);
+    const float dy = rm::sim::fxToFloat(direction[1]) - (gun.beam ? 1.f : 0.f);
+    const float dz = rm::sim::fxToFloat(direction[2]) - (gun.beam ? 200.f : 0.f);
+    const float scale = 3.f / std::hypot(dx, dy, dz);
+    CHECK((*predicted)[0] == Approx(200.f + dx * scale).margin(0.001f));
+    CHECK((*predicted)[1] == Approx(1.f + dy * scale).margin(0.001f));
+    CHECK((*predicted)[2] == Approx(200.f + dz * scale).margin(0.001f));
+
+    // A kill in the same tick retires the target, not the launch solution.
+    scene.store.kill(target);
+    scene.publish(tick + 1);
+    scene.advanceSecondaryTurrets(tick);
+    const auto launched = scene.weaponMuzzle(shooter, {}, 0, nullptr, 1);
+    REQUIRE(launched);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        CHECK((*launched)[axis] == Approx((*predicted)[axis]).margin(0.001f));
+    scene.events.beginFrame(tick + 1);
+    scene.publish(tick + 2);
+    scene.advanceSecondaryTurrets(tick + 1);
+    const auto idle = scene.weaponMuzzle(shooter, {}, 0, nullptr, 1);
+    REQUIRE(idle);
+    CHECK((*idle)[0] == Approx(200.f));
+    CHECK((*idle)[1] == Approx(1.f));
+    CHECK((*idle)[2] == Approx(203.f));
 }
 
 TEST_CASE("authored firing branches pose independently of the aim marker", "[turret][corpus]") {

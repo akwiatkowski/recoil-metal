@@ -242,6 +242,55 @@ static rm::SecondaryTurrets resolveSecondaryTurrets(const rm::Model& model,
     return turret;
 }
 
+static std::array<sim::Fx, 3> secondaryAimPoint(
+    const UnitScene& scene, const sim::UnitView& unit, std::size_t weaponIndex,
+    sim::UnitId target, bool attack, rm::TickIndex tick, const sim::Event* shot) {
+    using sim::Fx;
+    if (shot && shot->kind == sim::EventKind::BeamFired) return shot->at;
+
+    const auto& weapon = scene.catalog.def(unit.type)->weapons[weaponIndex];
+    const auto muzzle = scene.catalog.weaponRates(unit.type, weaponIndex).muzzlePerTick;
+    const auto speed = muzzle > Fx{} ? muzzle : weapon.maxRange;
+    if (shot) {
+        // Put the aim point on the actual launch tangent at target range.
+        // This includes ballistic elevation and survives a kill on the fire tick.
+        const auto range = sim::groundDistanceElmos({}, shot->visualDirection);
+        const auto flight = range > Fx{} ? range / speed : Fx::fromInt(1);
+        auto point = shot->at2;
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            point[axis] += shot->launchVelocity[axis] * flight;
+        return point;
+    }
+
+    const auto contact = sim::automaticTrackPosition(
+        target, unit.armyIndex, scene.store, scene.catalog, scene.armies,
+        !attack && scene.intel.active() ? &scene.intel : nullptr, tick, gAppTickRate);
+    if (weapon.beam) return contact;
+
+    // Between shots mirror Combat's two flight estimates from the current
+    // hull. Projectiles do not inherit hull velocity; only the target moves.
+    const auto from = sim::positionOf(unit.transform);
+    const auto& motion = scene.store.motion()[target.index];
+    auto point = contact;
+    if (weapon.leadTarget && muzzle > Fx{} && (motion.stepX != Fx{} || motion.stepZ != Fx{})) {
+        for (int step = 0; step < 2; ++step) {
+            const auto distance = sim::fxHypot(sim::groundDistanceElmos(from, point),
+                                               point[1] - from[1]);
+            if (distance == Fx{}) break;
+            const auto flight = distance / muzzle;
+            point[0] = contact[0] + motion.stepX * flight;
+            point[2] = contact[2] + motion.stepZ * flight;
+        }
+    }
+    constexpr auto half = Fx::fromRatio(1, 2);
+    point[1] += sim::kMuzzleHeight * half;
+    if (weapon.arc != unitdef::BallisticArc::None && speed > Fx{}) {
+        const auto flight = sim::groundDistanceElmos(from, point) / speed;
+        point[1] += half * sim::projectileGravityPerTickSquared(gAppTickRate) * flight * flight;
+    }
+    return point;
+}
+
 void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
     std::erase_if(secondaryAim, [this](const auto& entry) {
         return !store.alive(entry.second.id);
@@ -249,6 +298,22 @@ void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
     if (std::ranges::none_of(batches, [](const auto& batch) {
             return !batch.secondaryTurrets.mounts.empty();
         })) return;
+
+    // Index this tick's launches once. Only physical mount owners consume a
+    // shot: a weapon alias cannot override its parent's traverse.
+    for (const auto& shot : events.all()) {
+        if ((shot.kind != sim::EventKind::WeaponFired && shot.kind != sim::EventKind::BeamFired)
+            || shot.visualWeaponIndex < 0 || !store.alive(shot.unit)) continue;
+        const auto batch = batchOf(store.typeAt(shot.unit.index));
+        if (batch >= batches.size()) continue;
+        const auto& mounts = batches[batch].secondaryTurrets.mounts;
+        const auto weapon = static_cast<std::size_t>(shot.visualWeaponIndex);
+        if (std::ranges::find(mounts, weapon, &rm::SecondaryTurrets::Mount::weapon)
+            == mounts.end()) continue;
+        auto& poses = secondaryAim[shot.unit.index];
+        poses.byWeapon.resize(mounts.back().weapon + 1);
+        poses.byWeapon[weapon].shot = &shot;
+    }
 
     for (const auto& unit : snapshotCurrent.units) {
         const auto batch = batchOf(unit.type);
@@ -278,10 +343,10 @@ void UnitScene::advanceSecondaryTurrets(rm::TickIndex tick) {
             const auto target = attack ? order->target()
                 : mount.weapon < targets.size() ? targets[mount.weapon] : sim::UnitId{};
             rm::BuilderAimAngles goal{};
-            if (store.alive(target)) {
-                const auto point = sim::automaticTrackPosition(
-                    target, unit.armyIndex, store, catalog, armies,
-                    !attack && intel.active() ? &intel : nullptr, tick, gAppTickRate);
+            const auto* shot = std::exchange(pose.shot, nullptr);
+            if (shot || store.alive(target)) {
+                const auto point = secondaryAimPoint(*this, unit, mount.weapon, target, attack,
+                                                     tick, shot);
                 const auto local = rm::builderTargetInModel(
                     {sim::fxToFloat(point[0]), sim::fxToFloat(point[1]), sim::fxToFloat(point[2])},
                     placement);

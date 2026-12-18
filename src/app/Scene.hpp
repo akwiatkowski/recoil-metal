@@ -579,6 +579,7 @@ struct UnitScene {
     // snapshot clock even when a headless match advances without drawing.
     struct SecondaryAim {
         rm::BuilderAimAngles previous, current, shown;
+        const rm::sim::Event* shot = nullptr; // Borrowed and consumed within advanceSecondaryTurrets.
     };
     struct TurretPoses {
         rm::sim::UnitId id;
