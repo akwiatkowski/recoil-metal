@@ -135,6 +135,13 @@ struct TurretAimSpec {
 /// side's arc clamped to rest. Only a mesh with NEITHER bone yields an empty rig.
 [[nodiscard]] BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec);
 
+/// Solve the two physical hinges for an already released shot. Directions
+/// are in mesh space, angles in radians. A target position is not a tangent.
+[[nodiscard]] BuilderAimAngles aimAlong(const std::array<float, 3>& bore,
+                                        const std::array<float, 3>& direction,
+                                        const std::array<float, 3>& yawAxis,
+                                        const std::array<float, 3>& pitchAxis);
+
 /// The recoil subtree for one bone name: the bone and everything descending from
 /// it, flagged for the slide. Empty when the name resolves to nothing — a gun
 /// with no authored rack simply does not kick. Case-insensitive like the turret.

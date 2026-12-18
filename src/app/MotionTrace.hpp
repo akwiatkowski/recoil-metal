@@ -56,14 +56,16 @@ struct MotionTrace {
             const auto& batch = scene.batches[where->batch];
             if (!batch.turretAim.exists() || !batch.animation) continue;
             const auto& pose = batch.instances[where->instance];
-            const auto& sim = scene.store.motion()[unit.id.index];
+            // The release controller includes ballistic elevation; compare
+            // against its tick sample, not the sim's line-of-sight angles.
+            const auto tickAim = scene.primaryPose(unit.id);
             const float cyclesPerTick = batch.animationWalkRate * gAppTickRate.secondsPerTick()
                                         / batch.animation->duration;
             std::printf("motion-pose %llu %s %u:%u %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
                         static_cast<unsigned long long>(scene.snapshotCurrent.tick),
                         scene.catalog.def(unit.type)->name.c_str(), unit.id.index, unit.id.generation,
-                        pose.turretYaw, pose.turretPitch, rm::sim::radiansFromBrad(sim.turretYaw),
-                        rm::sim::radiansFromBrad(sim.turretPitch), pose.position[0], pose.position[2],
+                        pose.turretYaw, pose.turretPitch, tickAim.yaw,
+                        tickAim.pitch, pose.position[0], pose.position[2],
                         pose.animationPhase, unit.speedPerTick, cyclesPerTick);
             const auto poses = scene.secondaryAim.find(unit.id.index);
             if (poses == scene.secondaryAim.end() || poses->second.id != unit.id) continue;

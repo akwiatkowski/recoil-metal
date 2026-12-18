@@ -130,6 +130,16 @@ struct UnitScene {
         return store.transforms()[id.index];
     }
 
+    // The sim solves line of sight. A released projectile can have a different
+    // tangent (gravity, bank, or a rack displaced from the aim marker).
+    struct LaunchPose {
+        sim::UnitId owner;
+        BuilderAimAngles angles;
+    };
+    std::unordered_map<UnitIndex, LaunchPose> launchPoses;
+    [[nodiscard]] BuilderAimAngles primaryPose(sim::UnitId id) const;
+    void publishLaunchPoses();
+
     /// The posed tip of one weapon's muzzle. After the primary tip, indices
     /// select the dual arm or linked exits. Tick consumers use the published hull. For a live
     /// frame, use the very instance sent to Metal, including its interpolated hull.
@@ -202,8 +212,8 @@ struct UnitScene {
                             }
                         }
                     }
-                    // The SIM's slew, read straight out of the store — no
-                    // presentation-side map, no second integrator to drift.
+                    // A frame uses the interpolated instance; tick effects
+                    // use the same release pose that went into its snapshot.
                     rm::BuilderAimAngles angles{};
                     const std::span<const rm::sim::MoveState> motion = store.motion();
                     if (drawnPose) {
@@ -211,14 +221,8 @@ struct UnitScene {
                         angles.pitch = drawnPose->turretPitch;
                         angles.yaw2 = drawnPose->turretYaw2;
                         angles.pitch2 = drawnPose->turretPitch2;
-                    } else if (id.index < motion.size()) {
-                        angles.yaw = rm::sim::radiansFromBrad(motion[id.index].turretYaw);
-                        angles.pitch =
-                            rm::sim::radiansFromBrad(motion[id.index].turretPitch);
-                        angles.yaw2 =
-                            rm::sim::radiansFromBrad(motion[id.index].turretYaw2);
-                        angles.pitch2 =
-                            rm::sim::radiansFromBrad(motion[id.index].turretPitch2);
+                    } else {
+                        angles = primaryPose(id);
                     }
                     std::array<float,3> mesh{local[0] * inv, local[1] * inv,
                                              local[2] * inv};
@@ -300,7 +304,7 @@ struct UnitScene {
             event.visualMuzzleIndex = firingExit(event.unit, wi, event.visualMuzzleIndex);
             // A banked wing, separate ring or physical rack exit can move
             // the visible muzzle away from the simulation's launch marker.
-            if (def->airWinged || !(mount.present && mount.weapon == wi)
+            if (def->airWinged || launchPoses.contains(event.unit.index) || !(mount.present && mount.weapon == wi)
                 || separateExit(type, wi, event.visualMuzzleIndex)) {
                 if (const auto position = weaponMuzzle(event.unit, event.visualId,
                         event.visualMuzzleIndex, nullptr, static_cast<int>(wi)))
@@ -360,7 +364,7 @@ struct UnitScene {
                 // `visualOrigin` — the EXACT posed muzzle, dual barrel and all,
                 // which no re-pose here could improve on. Deferring lets the
                 // trail start there rather than guessing which barrel fired.
-                if (!def->airWinged && mount.present && mount.weapon == wi
+                if (!def->airWinged && !launchPoses.contains(id.index) && mount.present && mount.weapon == wi
                     && !separateExit(store.typeAt(id.index), wi, muzzleIndex)) return std::nullopt;
                 return weaponMuzzle(id, {}, firingExit(id, wi, static_cast<std::uint8_t>(muzzleIndex)),
                                     nullptr, static_cast<int>(wi));
@@ -1092,6 +1096,7 @@ struct UnitScene {
             const float pitch = -std::atan2(sim::fxToFloat(v[1]), std::max(speed, 1.0f));
             hull.pitch = sim::bradFromRadians(std::clamp(pitch, -0.38f, 0.38f));
         }
+        publishLaunchPoses();
         ++snapshotRevision;
     }
 

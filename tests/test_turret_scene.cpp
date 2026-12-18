@@ -77,6 +77,55 @@ namespace {
 
 } // namespace
 
+TEST_CASE("a lofted launch raises the drawn barrel, flash and ribbon without changing the sim",
+          "[turret][trial-aim]") {
+    rm::app::UnitScene scene;
+    auto& tank = scene.definitions.emplace_back(turretTank());
+    auto& gun = tank.weapons.front();
+    gun.arc = rm::unitdef::BallisticArc::Low;
+    gun.projectileId = "test_shell";
+    tank.meshToElmos = 1;
+    auto& model = scene.models.emplace_back(turretModel());
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), 1.0f);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    scene.batches.push_back({.model=&model, .turretAim=rig.rig, .turretWeapon=0});
+    scene.setBatchForType(type, 0);
+    rm::app::publishTurretMount(scene, type, 1);
+    const auto shooter = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(tank.health)});
+    scene.publish(0);
+    const rm::sim::Event shot{.kind=rm::sim::EventKind::WeaponFired, .unit=shooter,
+        .visualWeaponIndex=0, .launchVelocity=rm::test::at(0, 3, 4),
+        .visualBarrel=rm::test::at(0, 0, 3)};
+    scene.events.emit(shot);
+    scene.publish(1);
+    scene.publish(1); // The capture path re-publishes its final tick.
+    scene.gatherForDrawing();
+    REQUIRE(scene.batches[0].instances.size() == 1);
+    const auto& drawn = scene.batches[0].instances.front();
+    const auto error = drawn.barrelAlignmentErrorDegrees(
+        rig.rig, 2, {0, 1, 0}, {0, 1, 3}, {0, 3, 4});
+    REQUIRE(error);
+    CHECK(*error < 0.05f);
+    CHECK(scene.store.motion()[shooter.index].turretPitch == 0);
+    const auto flash = scene.combatVisualEvent(shot);
+    const auto trail = scene.trailOrigin(shooter, gun.projectileId, 0);
+    REQUIRE(trail);
+    // A three-elmo barrel one elmo above the ground along a 3:4 tangent.
+    CHECK(rm::sim::fxToFloat(flash.at2[1]) == Approx(2.8f).margin(0.001f));
+    CHECK((*trail)[2] == Approx(2.4f).margin(0.001f));
+    scene.events.beginFrame(1);
+    scene.publish(2);
+    const auto recovering = scene.primaryPose(shooter);
+    CHECK(std::abs(recovering.pitch) == Approx(std::atan2(3.0f, 4.0f)
+        - gun.turretPitchSpeedRadPerSecond * rm::app::gAppTickRate.secondsPerTick()).margin(0.001f));
+    scene.store.kill(shooter);
+    const auto replacement = scene.store.spawn({.type=type, .health=rm::sim::initialHealth(tank.health)});
+    REQUIRE(replacement.index == shooter.index);
+    CHECK(scene.primaryPose(replacement).pitch == 0.0f);
+}
+
 TEST_CASE("independent mounts slew by weapon and pose the matching flash and mesh",
           "[turret][multi-mount]") {
     rm::app::UnitScene scene;

@@ -368,6 +368,32 @@ BuilderAimRig resolveTurretAim(const Model& model, const TurretAimSpec& spec) {
     return rig;
 }
 
+BuilderAimAngles aimAlong(const Vec3& bore, const Vec3& direction,
+                          const Vec3& yawAxis, const Vec3& pitchAxis) {
+    // Rodrigues' rotation formula (Murray, Li & Sastry, §2.2): yaw
+    // preserves the component parallel to its axis. Solve that component
+    // for pitch first, including barrel skew and non-orthogonal hinges.
+    const auto rest = normalise(bore);
+    const auto goal = normalise(direction);
+    const float constant = dot(yawAxis, pitchAxis) * dot(pitchAxis, rest);
+    const float cosine = dot(yawAxis, rest) - constant;
+    const float sine = dot(yawAxis, cross(pitchAxis, rest));
+    const float reach = std::hypot(cosine, sine);
+    float pitch = 0;
+    if (reach > 0) {
+        const float phase = std::atan2(sine, cosine);
+        const float offset = std::acos(std::clamp((dot(yawAxis, goal) - constant) / reach,
+                                                  -1.0f, 1.0f));
+        // Prefer the upright solution over flipping the barrel upside down.
+        constexpr float turn = 2 * std::numbers::pi_v<float>;
+        const float a = std::remainder(phase - offset, turn);
+        const float b = std::remainder(phase + offset, turn);
+        pitch = std::abs(a) < std::abs(b) ? a : b;
+    }
+    const auto elevated = rotateAxis(rest, pitchAxis, pitch);
+    return {.yaw = signedAngle(elevated, goal, yawAxis), .pitch = pitch};
+}
+
 BuilderAimAngles builderAimAt(const BuilderAimRig& rig, const std::array<float, 3>& target,
                               std::optional<float> sharedYaw) noexcept {
     if (!rig.exists()) {
