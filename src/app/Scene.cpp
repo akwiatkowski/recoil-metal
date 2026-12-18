@@ -1,4 +1,5 @@
 #include "app/Scene.hpp"
+#include "app/SceneBuild.hpp"
 
 #include "core/unit/UnitBlueprint.hpp"
 #include "core/log/Log.hpp"
@@ -16,46 +17,125 @@ namespace rm::app {
 rm::sim::TickRate gAppTickRate{rm::sim::kDefaultTicksPerSecond};
 bool gInterpolate = true;
 
-void UnitScene::logTrialAlignment() {
-    for (const auto& [shot, fireTick] : trialAlignmentShots) {
-        // The bore the sim posed at fire time against the velocity it gave the
-        // shell — read off the EVENT, so the number means the same thing in a
-        // rendered frame and in the headless `--play` pre-run, where no
-        // instance is ever posed. The read this replaced sampled whatever
-        // frame happened to be current at flush, which in the pre-run measured
-        // every shot against ONE pose and reported the hull's whole traverse
-        // as an aim error.
-        const std::array<float, 3> bore{rm::sim::fxToFloat(shot.visualBarrel[0]),
-                                        rm::sim::fxToFloat(shot.visualBarrel[1]),
-                                        rm::sim::fxToFloat(shot.visualBarrel[2])};
-        const std::array<float, 3> launch{rm::sim::fxToFloat(shot.launchVelocity[0]),
-                                          rm::sim::fxToFloat(shot.launchVelocity[1]),
-                                          rm::sim::fxToFloat(shot.launchVelocity[2])};
-        const auto length = [](const std::array<float, 3>& v) {
-            return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-        };
-        const float boreLen = length(bore);
-        const float launchLen = length(launch);
-        if (boreLen > 1e-6f && launchLen > 1e-6f) {
-            const float dot = bore[0] * launch[0] + bore[1] * launch[1]
-                              + bore[2] * launch[2];
-            // Clamp: acos(NaN) on a 1.0000001 ratio would read as a failure on
-            // a perfect alignment.
-            const float cosine = std::clamp(dot / (boreLen * launchLen), -1.0f, 1.0f);
-            const float degrees = std::acos(cosine) * 180.0f / std::numbers::pi_v<float>;
+// Only the primary mount supplies a bore on the event. For the other guns
+// follow the firing exit's physical joint chain, not its target or aim marker.
+static std::expected<std::array<float, 3>, const char*>
+trialBore(const UnitScene& scene, const sim::Event& shot) {
+    const auto id = shot.unit;
+    const auto wi = static_cast<std::size_t>(shot.visualWeaponIndex);
+    const bool alive = scene.store.alive(id);
+    if (shot.visualBarrel != std::array<sim::Fx, 3>{}
+        && (!alive || !scene.separateExit(scene.store.typeAt(id.index), wi, shot.visualMuzzleIndex))) {
+        return std::array{sim::fxToFloat(shot.visualBarrel[0]), sim::fxToFloat(shot.visualBarrel[1]),
+                          sim::fxToFloat(shot.visualBarrel[2])};
+    }
+    if (!alive) return std::unexpected("retired-shooter");
+    const auto type = scene.store.typeAt(id.index);
+    const auto* def = scene.catalog.def(type);
+    if (!def || wi >= def->weapons.size()) return std::unexpected("missing-weapon");
+    const auto& gun = def->weapons[wi];
+    if (!gun.turreted) return std::unexpected("fixed");
+    const auto batch = scene.batchOf(type);
+    if (batch >= scene.batches.size() || !scene.batches[batch].model)
+        return std::unexpected("missing-model");
+    const auto& rig = scene.batches[batch];
+    const auto& turrets = rig.secondaryTurrets;
+    const auto& bones = rig.model->bones;
+    std::size_t bone;
+    if (wi < turrets.rackMuzzles.size() && !turrets.rackMuzzles[wi].empty()) {
+        const auto& exits = turrets.rackMuzzles[wi];
+        bone = exits[shot.visualMuzzleIndex % exits.size()];
+    } else {
+        const bool second = shot.visualMuzzleIndex == 1 && gun.visualMuzzle2Offset;
+        const auto* muzzle = weaponBone(*rig.model, second ? gun.turretDualMuzzleBone : gun.muzzleBone);
+        if (!muzzle) return std::unexpected("missing-muzzle");
+        bone = static_cast<std::size_t>(muzzle - bones.data());
+    }
+    if (bone >= rig.turretAim.boneFlags.size()) return std::unexpected("missing-rig");
+    const auto flags = rig.turretAim.boneFlags[bone];
+    const auto joint = bone < turrets.boneJoints.size() ? turrets.boneJoints[bone] : 0U;
+    const auto pitchBits = kTurretPitchBone | kTurretPitch2Bone;
+    auto pitch = joint;
+    while (pitch && !(turrets.joints[pitch - 1].axis & pitchBits))
+        pitch = turrets.joints[pitch - 1].parent;
+    if (!pitch && !(flags & pitchBits)) {
+        // A collapsed aim marker can command fixed sibling tubes. A
+        // detached muzzle on an ordinary articulated mount is a rig error.
+        const auto* marker = weaponBone(*rig.model, gun.muzzleBone);
+        if (marker && marker == weaponBone(*rig.model, gun.turretPitchBone)
+            && marker == weaponBone(*rig.model, gun.turretYawBone)
+            && marker->parent == bones[bone].parent) return std::unexpected("fixed-exit");
+        return std::unexpected("missing-pitch");
+    }
+
+    auto base = pitch ? turrets.joints[pitch - 1].pivot
+                      : (flags & kTurretPitch2Bone) ? rig.turretAim.pitch2Pivot
+                                                    : rig.turretAim.pitchPivot;
+    auto tip = bones[bone].globalOffset;
+    if (tip == base) return std::unexpected("point-muzzle");
+
+    // Pose both ends in mesh space. A shared recoil translation cancels,
+    // as do hull translation and uniform scale. Keep short barrels precise.
+    const auto& motion = scene.store.motion()[id.index];
+    const BuilderAimAngles primary{sim::radiansFromBrad(motion.turretYaw),
+                                   sim::radiansFromBrad(motion.turretPitch),
+                                   sim::radiansFromBrad(motion.turretYaw2),
+                                   sim::radiansFromBrad(motion.turretPitch2)};
+    if (joint) {
+        scene.poseSecondaryMuzzle(base, rig, bone, id, false, primary);
+        scene.poseSecondaryMuzzle(tip, rig, bone, id, false, primary);
+    }
+    base = applyBuilderAim(base, flags, rig.turretAim, primary);
+    tip = applyBuilderAim(tip, flags, rig.turretAim, primary);
+    const auto& hull = scene.store.transforms()[id.index];
+    return boneWorldPosition({.translation = {tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]}},
+                             {.rotationX = sim::radiansFromBrad(hull.pitch),
+                              .rotationY = sim::radiansFromBrad(hull.heading),
+                              .rotationZ = sim::radiansFromBrad(hull.roll)});
+}
+
+std::expected<float, const char*> UnitScene::trialAlignment(const sim::Event& shot) const {
+    const auto bore = trialBore(*this, shot);
+    if (!bore) return std::unexpected(bore.error());
+    auto direction = shot.launchVelocity;
+    if (shot.kind == sim::EventKind::BeamFired) {
+        // The beam starts at the same corrected exit the effects draw.
+        const auto origin = combatVisualEvent(shot).at2;
+        for (std::size_t axis = 0; axis < 3; ++axis) direction[axis] = shot.at[axis] - origin[axis];
+    }
+    if (direction == std::array<sim::Fx, 3>{}) return std::unexpected("zero-direction");
+    double dot = 0, boreSquared = 0, speedSquared = 0;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const double b = (*bore)[axis];
+        const double v = sim::fxToFloat(direction[axis]);
+        dot += b * v;
+        boreSquared += b * b;
+        speedSquared += v * v;
+    }
+    const double length = std::sqrt(boreSquared * speedSquared);
+    if (!(length > 0) || !std::isfinite(length)) return std::unexpected("invalid-bore");
+    return static_cast<float>(std::acos(std::clamp(dot / length, -1.0, 1.0))
+                              * 180.0 / std::numbers::pi);
+}
+
+void UnitScene::logTrialAlignment() const {
+    const auto tick = static_cast<unsigned long long>(events.frame());
+    for (const auto& shot : events.all()) {
+        if (shot.kind != sim::EventKind::WeaponFired && shot.kind != sim::EventKind::BeamFired) continue;
+        const auto degrees = trialAlignment(shot);
+        if (degrees) {
             rm::log::writef(rm::log::Level::Info, "trial-aim",
-                "unit=%u:%u weapon=%s metric=rig_vs_launch error_deg=%.3f draw_tick=%llu",
+                "unit=%u:%u weapon=%s metric=rig_vs_%s error_deg=%.3f draw_tick=%llu weapon_index=%d",
                 shot.unit.index, shot.unit.generation, shot.visualId.c_str(),
-                static_cast<double>(degrees), static_cast<unsigned long long>(fireTick));
+                shot.kind == sim::EventKind::BeamFired ? "beam" : "launch",
+                static_cast<double>(*degrees), tick, shot.visualWeaponIndex);
         } else {
-            // Zero bore: an unmuzzled weapon has no barrel to pose (and a beam
-            // carries no launch velocity), so there is nothing to measure.
             rm::log::writef(rm::log::Level::Info, "trial-aim",
-                "unit=%u:%u weapon=%s error_deg=unavailable (no muzzled bore on the event)",
-                shot.unit.index, shot.unit.generation, shot.visualId.c_str());
+                "unit=%u:%u weapon=%s error_deg=unavailable reason=%s draw_tick=%llu weapon_index=%d",
+                shot.unit.index, shot.unit.generation, shot.visualId.c_str(),
+                degrees.error(), tick, shot.visualWeaponIndex);
         }
     }
-    trialAlignmentShots.clear();
 }
 
 /// Builds the roster from the whole blueprint corpus.

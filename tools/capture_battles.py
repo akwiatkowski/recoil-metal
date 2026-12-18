@@ -121,12 +121,12 @@ def check_alignment(log: str, unit: str, seconds: float) -> str:
     if not re.search(r"units: [1-9]\d* instance\(s\) drawn", log):
         raise ValueError("no units drawn")
     # Only the trial unit counts: the scouts can return fire even if its turret is stuck.
-    shots = re.findall(rf"\[trial-aim\] unit=\d+:\d+ weapon={unit}:(\S+) .*?error_deg=(\S+)", log)
+    shots = re.findall(rf"\[trial-aim\] unit=\d+:\d+ weapon={unit}:(\S+) .*?error_deg=(\S+)([^\n]*)", log)
     errors = []
-    for weapon, degrees in shots:
-        # Beams and secondary weapons without a bore have no angle to compare.
+    for weapon, degrees, details in shots:
+        # A fixed launcher has no physical slew axis. Both lasers must be measured.
         if degrees == "unavailable":
-            if unit == "URL0402":
+            if " reason=fixed " in details:
                 continue
             raise ValueError(f"{weapon}: missing bore or launch direction")
         error = float(degrees)
@@ -135,7 +135,7 @@ def check_alignment(log: str, unit: str, seconds: float) -> str:
         errors.append(error)
     if seconds == FOLLOW_THROUGH:
         if unit == "URL0402":
-            weapons = {weapon for weapon, _ in shots}
+            weapons = {weapon for weapon, degrees, _ in shots if degrees != "unavailable"}
             if not {"LeftLaserTurret", "RightLaserTurret"} <= weapons:
                 raise ValueError("missing left or right laser fire")
         elif not errors:

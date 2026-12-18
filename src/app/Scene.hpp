@@ -47,6 +47,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <deque>
+#include <expected>
 #include <map>
 #include <set>
 #include <optional>
@@ -100,13 +101,11 @@ struct UnitScene {
     rm::CombatEffectState combatEffectState;
     rm::ProjectileTrails projectileTrails;
 
-    /// Trial-only diagnostics, consumed once by the next draw gather. Each
-    /// record pairs the fire event with the tick it left on: the bore line
-    /// the sim wrote onto the event is compared with the launch velocity, so
-    /// the number needs no drawn frame at all.
+    /// Sample after the secondary joints advance, before another tick can
+    /// change the pose. A headless trial may draw only its very last tick.
     bool trialAlignmentDebug = false;
-    std::vector<std::pair<rm::sim::Event, rm::TickIndex>> trialAlignmentShots;
-    void logTrialAlignment();
+    [[nodiscard]] std::expected<float, const char*> trialAlignment(const rm::sim::Event& shot) const;
+    void logTrialAlignment() const;
 
     /// The posed tip of one weapon's muzzle. After the primary tip, indices
     /// select the dual arm or linked exits. Tick consumers use the simulation pose. For a live
@@ -1298,7 +1297,6 @@ struct UnitScene {
         for (std::size_t batch = 0; batch < batches.size(); ++batch) {
             batches[batch].instances = drawScratch[batch];
         }
-        if (!trialAlignmentShots.empty()) logTrialAlignment();
     }
 
     /// One original projectile mesh: the batch that draws it and its blueprint scale.

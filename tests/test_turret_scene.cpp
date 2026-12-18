@@ -541,19 +541,19 @@ TEST_CASE("a turreted unit aims its drawn turret at its live target", "[turret]"
     // The metric reads the bore and the launch off the EVENT now — no drawn
     // frame required — so a test shot states both explicitly: a barrel on +X
     // against a +Z launch is a right angle by construction.
-    scene.trialAlignmentShots.emplace_back(
-        rm::sim::Event{
-            .kind = rm::sim::EventKind::WeaponFired, .unit = shooter,
-            .visualId = "test_turret_tank:test turret gun",
-            .launchVelocity = {rm::sim::Fx{}, rm::sim::Fx{}, rm::sim::Fx::fromInt(1)},
-            .visualBarrel = {rm::sim::Fx::fromInt(1), rm::sim::Fx{}, rm::sim::Fx{}}},
-        rm::TickIndex{7});
+    scene.events.beginFrame(7);
+    scene.events.emit(rm::sim::Event{
+        .kind = rm::sim::EventKind::WeaponFired, .unit = shooter,
+        .visualId = "test_turret_tank:test turret gun", .visualWeaponIndex = 0,
+        .launchVelocity = {rm::sim::Fx{}, rm::sim::Fx{}, rm::sim::Fx::fromInt(1)},
+        .visualBarrel = {rm::sim::Fx::fromInt(1), rm::sim::Fx{}, rm::sim::Fx{}}});
+    scene.logTrialAlignment();
     scene.gatherForDrawing(1.0f, nullptr, {}, 1.0f / 60.0f);
-    CHECK(scene.trialAlignmentShots.empty());
     // A deliberately sideways launch must print 90, not a success flag.
     std::ifstream logInput(logPath);
     const std::string logged{std::istreambuf_iterator<char>{logInput}, {}};
     CHECK(logged.find("[trial-aim]") != std::string::npos);
+    CHECK(logged.find("[trial-aim]") == logged.rfind("[trial-aim]"));
     // Exactly ninety degrees: perpendicular by construction. And the tick the
     // record carried is the one the log names — the attribution the headless
     // pre-run used to flatten to zero.
@@ -564,4 +564,70 @@ TEST_CASE("a turreted unit aims its drawn turret at its live target", "[turret]"
     CHECK(logged.find("weapon=test_turret_tank:test turret gun") != std::string::npos);
     CHECK(logged.find('\033') == std::string::npos);
     std::filesystem::remove(logPath);
+}
+
+TEST_CASE("trial aim measures the firing joint, not the last drawn pose or the intended target",
+          "[turret][trial-aim]") {
+    rm::app::UnitScene scene;
+    auto tank = turretTank();
+    auto model = turretModel();
+    model.bones.insert(model.bones.end(), {
+        {.name = "SideRing", .parent = 0, .globalOffset = {2, 1, 0}},
+        {.name = "SidePitch", .parent = 4, .globalOffset = {2, 1, 0}},
+        {.name = "SideTip", .parent = 5, .globalOffset = {2, 1, 3}},
+    });
+    // The label alone is ambiguous. Slot 1 is the gun aimed broadside.
+    auto side = tank.weapons.front();
+    side.turretYawBone = "SideRing";
+    side.turretPitchBone = "SidePitch";
+    side.muzzleBone = "SideTip";
+    tank.weapons.push_back(side);
+    side.turreted = false;
+    tank.weapons.push_back(side);
+    tank.meshToElmos = 2.0f;
+    rm::app::resolveMuzzleBones(tank, model);
+    const auto type = scene.catalog.add(&tank, rm::app::gAppTickRate);
+    scene.setTypeTraits(type, rm::data::moveDefFor(tank), tank.meshToElmos);
+    auto rig = rm::app::resolveTurretRig(model, &tank);
+    scene.batches.push_back({.model = &model, .turretAim = std::move(rig.rig),
+                             .turretWeapon = rig.weapon,
+                             .secondaryTurrets = std::move(rig.secondaryTurrets)});
+    scene.setBatchForType(type, 0);
+    const auto id = scene.store.spawn({.type = type, .health = rm::sim::initialHealth(tank.health)});
+    auto& poses = scene.secondaryAim[id.index];
+    poses.id = id;
+    poses.byWeapon.resize(2);
+    poses.byWeapon[1].current.yaw = std::numbers::pi_v<float> / 2;
+    rm::sim::Event shot{.kind = rm::sim::EventKind::WeaponFired, .unit = id,
+                        .visualId = "test_turret_tank:test turret gun", .visualWeaponIndex = 1,
+                        .visualDirection = rm::test::at(1, 0, 0),
+                        .launchVelocity = rm::test::at(0, 0, 5)};
+    const auto sideways = scene.trialAlignment(shot);
+    REQUIRE(sideways);
+    CHECK(*sideways == Approx(90).margin(0.001));
+    shot.launchVelocity = rm::test::at(5, 0, 0);
+    const auto aligned = scene.trialAlignment(shot);
+    REQUIRE(aligned);
+    CHECK(*aligned < 0.001f);
+    shot.launchVelocity = {};
+    const auto stopped = scene.trialAlignment(shot);
+    REQUIRE_FALSE(stopped);
+    CHECK(std::string_view{stopped.error()} == "zero-direction");
+
+    // The beam starts at the posed tip (10,2,0), not the sim's hull
+    // placeholder. Its direction is unrelated to the projectile velocity.
+    shot.kind = rm::sim::EventKind::BeamFired;
+    shot.at = rm::test::at(10, 2, 8);
+    const auto beam = scene.trialAlignment(shot);
+    REQUIRE(beam);
+    CHECK(*beam == Approx(90).margin(0.001));
+    shot.visualWeaponIndex = 2;
+    const auto fixed = scene.trialAlignment(shot);
+    REQUIRE_FALSE(fixed);
+    CHECK(std::string_view{fixed.error()} == "fixed");
+    shot.visualWeaponIndex = 1;
+    model.bones[6].globalOffset = model.bones[5].globalOffset;
+    const auto point = scene.trialAlignment(shot);
+    REQUIRE_FALSE(point);
+    CHECK(std::string_view{point.error()} == "point-muzzle");
 }

@@ -404,9 +404,7 @@ TEST_CASE("rack binding uses actual exit parents and never guesses a recoil join
     CHECK(def->weapons[3].recoilBone == "Lost");
 }
 
-TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][corpus][bone-audit]") {
-    const auto root = unitRoot();
-    if (!std::filesystem::is_directory(root)) SKIP("no unit blueprints at " + root.string());
+std::vector<std::filesystem::path> blueprintPaths(const std::filesystem::path& root) {
     std::vector<std::filesystem::path> paths;
     for (const auto& file : std::filesystem::recursive_directory_iterator{root}) {
         if (file.is_regular_file() && file.path().filename().string().ends_with("_unit.bp")) {
@@ -414,6 +412,13 @@ TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][cor
         }
     }
     std::ranges::sort(paths);
+    return paths;
+}
+
+TEST_CASE("weapon bone resolution across the mounted unit corpus", "[sanity][corpus][bone-audit]") {
+    const auto root = unitRoot();
+    if (!std::filesystem::is_directory(root)) SKIP("no unit blueprints at " + root.string());
+    const auto paths = blueprintPaths(root);
     REQUIRE_FALSE(paths.empty());
     BoneCounts counts;
     std::size_t armed = 0, missingMeshes = 0;
@@ -690,6 +695,171 @@ struct Engager {
 [[nodiscard]] float midRange(const Weapon& weapon) {
     return (rm::test::asFloat(weapon.minRange) + rm::test::asFloat(weapon.maxRange))
            * 0.5f;
+}
+
+// Isolate the trigger, not the rig. Removing sibling weapons would turn every
+// gun into the primary mount and hide exactly the errors this range measures.
+std::expected<float, const char*> sampleAlignment(app::UnitScene& scene, UnitTypeIndex type,
+                                                 std::size_t wi, TickIndex& tick) {
+    const auto& def = *scene.catalog.def(type);
+    const auto& gun = def.weapons[wi];
+    if (gun.role == unitdef::WeaponRole::Death) return std::unexpected("death");
+    if (!gun.firesIgnoringEnhancement() && !gun.manuallyFiredIgnoringEnhancement()
+        && !gun.siloLaunchedIgnoringEnhancement()) return std::unexpected("non-firing");
+    if (!gun.turreted) return std::unexpected("fixed");
+    if (gun.enabledByEnhancement) return std::unexpected("upgrade-locked");
+    if (gun.siloLaunched()) return std::unexpected("silo");
+
+    auto prey = targetDefFor(gun);
+    if (!prey) return std::unexpected("no-target");
+    const auto rate = app::gAppTickRate;
+    const auto range = midRange(gun);
+    const float bearing = (gun.turretYawDegrees + std::min(5.0f, gun.turretYawRangeDegrees * 0.5f))
+                          * std::numbers::pi_v<float> / 180.0f;
+    const bool air = !gun.canTarget(false) && gun.canTarget(true);
+    const bool submerged = !gun.canTarget(false) && !air && gun.canTarget(false, true);
+    if (!gun.targetsProjectiles && !air && !submerged && !gun.canTarget(false))
+        return std::unexpected("no-target-layer");
+    const float height = air ? std::min(kAirHeight, range * 0.3f) : submerged ? kSubDepth : 0.0f;
+    const sim::Transform targetAt{.x = test::fx(kCentre + range * std::sin(bearing)),
+                                  .y = test::fx(height),
+                                  .z = test::fx(kCentre + range * std::cos(bearing))};
+    const auto shooter = scene.store.spawn({
+        .type = type, .transform = {.x = test::fx(kCentre), .z = test::fx(kCentre)},
+        .motion = app::motionFor(def, 0), .health = sim::initialHealth(test::mag(100000))});
+    auto& reloads = scene.store.health()[shooter.index].reloadRemaining;
+    // Allow a half-turn on the slower axis. A zero slew rate means instant.
+    const auto slewTicks = [rate](float radiansPerSecond) {
+        return radiansPerSecond > 0
+            ? rate.ticks(sim::seconds(std::numbers::pi_v<float> / radiansPerSecond)) : 0U;
+    };
+    const auto budget = 2 + std::max(slewTicks(gun.turretYawSpeedRadPerSecond),
+                                     slewTicks(gun.turretPitchSpeedRadPerSecond));
+    reloads.assign(def.weapons.size(), static_cast<int>(budget) + 1);
+    reloads[wi] = 0;
+
+    scene.projectiles.clear();
+    UnitId target{};
+    if (gun.targetsProjectiles) {
+        auto& incoming = scene.projectiles.emplace_back();
+        incoming.position = {targetAt.x, targetAt.y, targetAt.z};
+        incoming.firedByArmy = 1;
+        incoming.categories = std::move(prey->categories);
+        incoming.ticksRemaining = static_cast<int>(budget);
+    } else {
+        const auto preyType = scene.catalog.add(&scene.definitions.emplace_back(std::move(*prey)), rate);
+        auto motion = sim::defaultMotion(rate);
+        motion.armyIndex = 1;
+        motion.airborne = air;
+        motion.submersible = motion.submerged = submerged;
+        target = scene.store.spawn({.type = preyType, .transform = targetAt, .motion = motion,
+                                    .health = sim::initialHealth(test::mag(100000))});
+        auto& orders = scene.store.orders()[shooter.index];
+        const auto kind = gun.manualFire ? sim::CommandKind::Overcharge : sim::CommandKind::Attack;
+        (void)orders.give(sim::Command{.kind = kind, .unit = shooter, .target = target}, false);
+        orders.markCurrentActive();
+    }
+    scene.store.reindex(Fx::fromInt(64));
+    scene.economies.front().stored.energy = gun.energyRequired;
+    std::expected<float, const char*> result = std::unexpected("held-fire");
+    for (TickIndex step = 0; step < budget; ++step) {
+        scene.events.beginFrame(++tick);
+        if (gun.manualFire) {
+            sim::fireOvercharge(scene.store, scene.catalog, scene.armies, scene.projectiles,
+                                scene.economies, rate, &scene.events, {}, tick);
+        } else {
+            sim::fireWeapons(scene.store, scene.catalog, scene.armies, scene.projectiles,
+                             rate, &scene.events, nullptr, nullptr, tick);
+        }
+        scene.publish(tick + 1);
+        scene.advanceSecondaryTurrets(tick);
+        const auto events = scene.events.all();
+        const auto fired = std::ranges::find_if(events, [&](const Event& event) {
+            return (event.kind == EventKind::WeaponFired || event.kind == EventKind::BeamFired)
+                && event.unit == shooter && event.visualWeaponIndex == static_cast<int>(wi);
+        });
+        if (fired != events.end()) {
+            result = scene.trialAlignment(*fired);
+            break;
+        }
+    }
+    scene.store.kill(shooter);
+    if (scene.store.alive(target)) scene.store.kill(target);
+    return result;
+}
+
+TEST_CASE("weapon alignment at fire across the mounted unit corpus", "[sanity][corpus][alignment]") {
+    const auto root = unitRoot();
+    if (!std::filesystem::is_directory(root)) SKIP("no unit blueprints at " + root.string());
+    const auto paths = blueprintPaths(root);
+    std::size_t armed = 0, weapons = 0, primary = 0, secondary = 0, beams = 0, overFour = 0;
+    std::map<std::string_view, std::size_t> unmeasured;
+    for (const auto& path : paths) {
+        CAPTURE(path);
+        auto loaded = unitbp::loadFile(path);
+        REQUIRE(loaded);
+        if (loaded->weapons.empty()) continue;
+        ++armed;
+        const auto model = scm::loadFile(unitbp::resolveMesh(*loaded, path, root.parent_path()));
+        REQUIRE(model);
+        app::UnitScene scene;
+        scene.armies = sim::freeForAll(2);
+        scene.economies.resize(2);
+        auto& def = scene.definitions.emplace_back(std::move(*loaded));
+        app::resolveWeaponBones(def, *model);
+        app::resolveMuzzleBones(def, *model);
+        const auto type = scene.catalog.add(&def, app::gAppTickRate);
+        scene.setTypeTraits(type, data::moveDefFor(def), def.meshToElmos);
+        auto rig = app::resolveTurretRig(*model, &def);
+        scene.batches.push_back({.model = &*model, .turretAim = std::move(rig.rig),
+                                 .turretWeapon = rig.weapon,
+                                 .secondaryTurrets = std::move(rig.secondaryTurrets)});
+        scene.setBatchForType(type, 0);
+        app::publishTurretMount(scene, type, def.meshToElmos);
+        TickIndex tick = 0;
+        for (std::size_t wi = 0; wi < def.weapons.size(); ++wi) {
+            const auto& gun = def.weapons[wi];
+            CAPTURE(def.name, wi, gun.label);
+            ++weapons;
+            const auto degrees = sampleAlignment(scene, type, wi, tick);
+            std::cout << "weapon alignment: " << def.name << " Weapon[" << wi + 1 << "] " << gun.label;
+            if (!degrees) {
+                const std::string_view reason = degrees.error();
+                ++unmeasured[reason];
+                std::cout << " reason=" << reason << '\n';
+                // A missing model, muzzle, pose or direction is a defect,
+                // unlike a fixed tube, point launcher or a withheld shot.
+                CHECK_FALSE(reason.starts_with("missing-"));
+                CHECK(reason != "zero-direction");
+                CHECK(reason != "invalid-bore");
+                CHECK(reason != "retired-shooter");
+                continue;
+            }
+            const bool mounted = wi == rig.weapon;
+            if (mounted) ++primary;
+            else ++secondary;
+            if (gun.beam) ++beams;
+            if (*degrees > 4.0f) ++overFour;
+            std::cout << (mounted ? " primary" : " secondary")
+                      << (gun.beam ? " beam" : " projectile")
+                      << " error_deg=" << *degrees << " draw_tick=" << tick << '\n';
+            REQUIRE(std::isfinite(*degrees));
+            // The sim's 3.9 degree bore gate covers direct primary shots.
+            // Beam height, ballistic lift and ungated secondaries are measured
+            // against their actual directions too, not silently clamped.
+            if (mounted && !gun.beam && !gun.manualFire && gun.arc == unitdef::BallisticArc::None
+                && !scene.separateExit(type, wi, 0)) CHECK(*degrees <= 4.0f);
+        }
+    }
+    std::cout << "weapon alignment totals: blueprints=" << paths.size() << " armed=" << armed
+              << " weapons=" << weapons << " measured=" << primary + secondary
+              << " primary=" << primary << " secondary=" << secondary << " beams=" << beams
+              << " over-4-deg=" << overFour;
+    for (const auto& [reason, count] : unmeasured) std::cout << ' ' << reason << '=' << count;
+    std::cout << '\n';
+    CHECK(primary > 0);
+    CHECK(secondary > 0);
+    CHECK(beams > 0);
 }
 
 /// The blast a point hit delivers at the impact point ON TOP of `damage`: the

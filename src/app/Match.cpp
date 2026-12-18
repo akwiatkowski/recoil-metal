@@ -1970,9 +1970,6 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
         if (event.kind == sim::EventKind::WeaponFired || event.kind == sim::EventKind::BeamFired) {
             noteWeaponFired(scene, event, runner.tick);
         }
-        if (scene.trialAlignmentDebug && event.kind == rm::sim::EventKind::WeaponFired) {
-            scene.trialAlignmentShots.emplace_back(event, runner.tick);
-        }
         if (event.kind == rm::sim::EventKind::UnitDestroyed) {
             ++runner.unitsDestroyed;
             // A recycled slot must not inherit its predecessor's deploy time or
@@ -2379,6 +2376,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
     // the frame loop draws between the two.
     scene.publish(static_cast<rm::TickIndex>(tickIndex) + 1);
     scene.advanceSecondaryTurrets(static_cast<rm::TickIndex>(tickIndex));
+    if (scene.trialAlignmentDebug) scene.logTrialAlignment();
     advanceCharges(scene, runner.tick);
 
     // Five seconds of simulation time: useful attribution without a per-frame log flood.

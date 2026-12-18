@@ -755,7 +755,7 @@ rm::sim::MoveState motionFor(const rm::unitdef::UnitDef& def, int armyIndex) {
     return motion;
 }
 
-static const rm::ModelBone* weaponBone(const rm::Model& model, std::string_view name) {
+const rm::ModelBone* weaponBone(const rm::Model& model, std::string_view name) {
     if (name.empty()) return nullptr;
     const auto exact = std::ranges::find(model.bones, name, &rm::ModelBone::name);
     if (exact != model.bones.end()) return &*exact;

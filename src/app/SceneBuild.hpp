@@ -151,6 +151,9 @@ void stageTrial(UnitScene& scene, const rm::HeightField& field,
     UnitScene& scene, const rm::vfs::Vfs& content,
     const rm::unitdef::UnitDef& def, std::string_view meshPath);
 
+/// Exact blueprint spelling first, then a case-insensitive alias.
+[[nodiscard]] const rm::ModelBone* weaponBone(const rm::Model& model, std::string_view name);
+
 /// Bind launch racks to the fine mesh before constructing either LOD's aim rig.
 void resolveWeaponBones(rm::unitdef::UnitDef& def, const rm::Model& model);
 void resolveMuzzleBones(rm::unitdef::UnitDef& def, const rm::Model& model);
