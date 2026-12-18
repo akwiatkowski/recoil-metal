@@ -12,7 +12,7 @@ mise exec -- "$b/rm_tests" -# '[#test_cli],[#test_army],[#test_minimap],[#test_o
 # N: one focused native run, not the full layout or faction matrix.
 mise exec -- python3 tools/input_acceptance.py --binary "$b/recoil-metal" --map "$map" \
   --gamedata "$RM_FA_ROOT/gamedata" --output "$out/native" --profiles standard --backings 1 --factories UEB0101
-# P, U, G, V respectively. Save each result separately; HUD scripts require rg.
+# P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
 for t in test-build-preview test-upgrade-ui test-guard-ui verify; do
   mise exec -- make "$t" BUILD="$b" GOLDEN_SHOT="$out/verdict.png" >"$out/$t.log" 2>&1
   echo "$t: $?"

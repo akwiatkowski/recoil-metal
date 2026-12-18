@@ -30,13 +30,13 @@ capture() {
             tail -30 "$capture_dir/$name.$pass.log" >&2
             return 1
         fi
-        if ! rg -q "$expected" "$capture_dir/$name.$pass.log"; then
+        if ! grep -Eq "$expected" "$capture_dir/$name.$pass.log"; then
             echo "Unexpected HUD state: $name ($pass)" >&2
             tail -20 "$capture_dir/$name.$pass.log" >&2
             return 1
         fi
     done
-    rg -q 'determinism: MATCH' "$capture_dir/$name.repeat.log"
+    grep -Eq 'determinism: MATCH' "$capture_dir/$name.repeat.log"
     cmp "$capture_dir/$name.first.png" "$capture_dir/$name.repeat.png"
     echo "$name: matching pixels and simulation hashes"
 }
@@ -50,7 +50,7 @@ if [[ ${CAPTURE_SCENARIOS:-all} == guard ]]; then
         'hud-order: unit=6:1 kind=guard target=5:1 at=5[5-9][0-9][0-9],' \
         --select-type UEL0103 --look 5520 2772 220
     for pass in first repeat; do
-        rg -q 'hud-state: selected=1 types=1' "$capture_dir/guard.$pass.log"
+        grep -Eq 'hud-state: selected=1 types=1' "$capture_dir/guard.$pass.log"
     done
     echo "HUD guard artifacts: $capture_dir"
     exit 0
@@ -60,7 +60,7 @@ capture extractor-upgrade 10 tests/fixtures/hud-extractor-upgrade.commands \
     'hud-state: selected=1 types=1 work=UPGRADING progress=[1-9][0-9]* flow=ACTIVE queued=1' \
     --select-type UEB1103 --look 5410 2772 450
 for pass in first repeat; do
-    rg -q 'hud-build-option: id=UEB1302 upgrade=1 queued-upgrade=1' \
+    grep -Eq 'hud-build-option: id=UEB1302 upgrade=1 queued-upgrade=1' \
         "$capture_dir/extractor-upgrade.$pass.log"
     test -s "$capture_dir/extractor-upgrade.$pass.png"
 done
@@ -68,7 +68,7 @@ capture extractor-queue 10 tests/fixtures/hud-extractor-queue.commands \
     'hud-state: selected=1 types=1 work=UPGRADING progress=[1-9][0-9]* flow=ACTIVE queued=2' \
     --select-type UEB1103 --look 5410 2772 450
 for pass in first repeat; do
-    rg -q 'production panel: 2 rows, repeat=off' "$capture_dir/extractor-queue.$pass.log"
+    grep -Eq 'production panel: 2 rows, repeat=off' "$capture_dir/extractor-queue.$pass.log"
 done
 # The assist order a right-click submits: the ACU builds the factory, the factory starts a
 # tank, and the ACU is told to assist it. Mid-production the ACU's order reads assist and
@@ -93,7 +93,7 @@ if [[ ${CAPTURE_SCENARIOS:-all} == toggle ]]; then
         'hud-state: selected=1 types=1 work=NONE' \
         --select-type UEB1103 --hover-command 9 --look 5410 2772 450
     for pass in first repeat; do
-        rg -q 'command inspector: NOT IMPLEMENTED' "$capture_dir/toggle.$pass.log"
+        grep -Eq 'command inspector: NOT IMPLEMENTED' "$capture_dir/toggle.$pass.log"
     done
     echo "HUD toggle artifacts: $capture_dir"
     exit 0
@@ -107,10 +107,10 @@ if [[ ${CAPTURE_SCENARIOS:-all} == vivid ]]; then
         'hud-state: selected=1 types=1 work=NONE' \
         --select-type UEL0001 --look 5520 2772 300
     for pass in first repeat; do
-        rg -q 'combat: [1-9][0-9]* shots fired, [1-9] in flight' \
+        grep -Eq 'combat: [1-9][0-9]* shots fired, [1-9] in flight' \
             "$capture_dir/vivid.$pass.log"
-        rg -q 'army 0 commander: [1-9][0-9]* of 12000 hp' "$capture_dir/vivid.$pass.log"
-        rg -q 'roster: 1 type\(s\) selected' "$capture_dir/vivid.$pass.log"
+        grep -Eq 'army 0 commander: [1-9][0-9]* of 12000 hp' "$capture_dir/vivid.$pass.log"
+        grep -Eq 'roster: 1 type\(s\) selected' "$capture_dir/vivid.$pass.log"
         test -s "$capture_dir/vivid.$pass.png"
     done
     echo "HUD vivid artifacts: $capture_dir"
@@ -133,13 +133,13 @@ capture production 405 tests/fixtures/hud-production.commands \
 capture starved 700 tests/fixtures/hud-production.commands \
     'hud-state: selected=1 types=1 work=BUILDING .*flow=[0-9]{1,2}% FUNDED queued=[0-9]+' --select-type UEB0101 --look 5410 2772 160
 # Income still trickles in: this is an energy stall, not a claim of zero progress.
-rg -q 'economy: .* / 0 energy,.* [0-9]{1,2}% funded' "$capture_dir/starved.first.log"
+grep -Eq 'economy: .* / 0 energy,.* [0-9]{1,2}% funded' "$capture_dir/starved.first.log"
 for scenario in production starved; do
     for pass in first repeat; do
-        rg -q 'production panel: 1 rows, repeat=off' "$capture_dir/$scenario.$pass.log"
+        grep -Eq 'production panel: 1 rows, repeat=off' "$capture_dir/$scenario.$pass.log"
     done
 done
 for scenario in construction production starved; do
-    rg -q 'construction bars: 1' "$capture_dir/$scenario.first.log"
+    grep -Eq 'construction bars: 1' "$capture_dir/$scenario.first.log"
 done
 echo "HUD artifacts: $capture_dir"
