@@ -1429,6 +1429,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
             .normals = scene.textures.resolve(content, unit->normalsPath, "normalsTS"),
             .animation = walk,
             .animationWalkRate = unit->def.animationWalkRate,
+            .groundMotion = rm::resolveGroundMotion(scene.models.back(), unit->def.treadCyclesPerElmo[0]),
             .builderAim = rm::resolveBuilderAim(scene.models.back(), unit->def.builderArm,
                                                 unit->def.buildEffectBones),
                 .turretAim = std::move(turretRig.rig),
@@ -1552,7 +1553,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
     // state — a scene that has only just been built has nothing to interpolate.
     scene.publish(0);
     scene.publish(0);
-    scene.gatherForDrawing();
+    scene.gatherForDrawing(1.0f, nullptr, {}, 0.0f, &field);
 
     // Each army starts with the commander's trickle and one extractor's worth of storage,
     // which is what makes the first build affordable — see kCommanderTrickle.
@@ -1630,6 +1631,7 @@ void spawnCommanders(UnitScene& scene, const rm::HeightField& field,
             .normals = scene.textures.resolve(content, unit->normalsPath, "normalsTS"),
             .animation = walk,
             .animationWalkRate = unit->def.animationWalkRate,
+            .groundMotion = rm::resolveGroundMotion(scene.models.back(), unit->def.treadCyclesPerElmo[0]),
             .builderAim = rm::resolveBuilderAim(scene.models.back(), unit->def.builderArm,
                                                 unit->def.buildEffectBones),
             .turretAim = std::move(turretRig.rig),
@@ -2642,6 +2644,8 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
             .textures = pair,
             .normals = normals,
             .animation = animation,
+            .groundMotion = rm::resolveGroundMotion(
+                scene.models.back(), def ? def->treadCyclesPerElmo[0] : 0.0f),
             .builderAim = def ? rm::resolveBuilderAim(scene.models.back(), def->builderArm,
                                                       def->buildEffectBones)
                               : rm::BuilderAimRig{},
@@ -2678,7 +2682,7 @@ void orderFirstExtractors(UnitScene& scene, std::span<const rm::scenario::Marker
     // Published twice so `previous` and `current` agree: nothing has moved yet.
     scene.publish(0);
     scene.publish(0);
-    scene.gatherForDrawing();
+    scene.gatherForDrawing(1.0f, nullptr, {}, 0.0f, &field);
 
     if (scene.batches.size() > 1) {
         // Reports what the batching bought. The renderer orders the draws

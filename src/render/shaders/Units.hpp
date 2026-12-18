@@ -44,6 +44,8 @@ struct UnitInstanceIn {
     float turretPitch2;     // dual manipulator's own pitch — MoveState::turretPitch2
     float recoil;           // 0 at rest to 1 fully kicked, times recoilDistance
     float recoilTelescope;  // the telescope channel's own scalar, times telescopeDistance
+    float wheelTravel;
+    float treadOffset;
 };
 
 // Everything the vertex shader needs to find one instance's pose inside the
@@ -268,8 +270,32 @@ static BoneTransformIn unitBone(const device BoneTransformIn* bones,
     return bone;
 }
 
+// Per-vertex because the tyre, hub and hull can all name the same bone.
+// Apply before animation, including in the shadow and outline passes.
+static UnitVertexIn groundVertex(UnitVertexIn v, uint vid, UnitInstanceIn inst,
+                                  const device BoneTransformIn* bones, PoseUniforms p,
+                                  thread float& scroll) {
+    scroll = 0.0;
+    if (inst.wheelTravel == 0.0) return v;
+    const device packed_float4* gear =
+        reinterpret_cast<const device packed_float4*>(bones + p.poseCount * p.boneCount);
+    const float4 axle = float4(gear[vid]);
+    if (axle.z > 0.0) {
+        const float angle = inst.wheelTravel * axle.z;
+        const float c = cos(angle), s = sin(angle);
+        const float2x2 spin = float2x2(float2(c, s), float2(-s, c));
+        const float3 pos = float3(v.position), normal = float3(v.normal);
+        v.position = packed_float3(pos.x, axle.xy + spin * (pos.yz - axle.xy));
+        v.normal = packed_float3(normal.x, spin * normal.yz);
+    } else {
+        scroll = axle.w * inst.treadOffset;
+    }
+    return v;
+}
+
 struct UnitOut {
     float4 position [[position]];
+    float treadOffset [[flat]];
     float3 normal;
     float2 uv;
     float2 uv2;
@@ -335,8 +361,9 @@ vertex UnitOut unitVertex(uint vid [[vertex_id]],
                           const device UnitInstanceIn* instances [[buffer(2)]],
                           const device BoneTransformIn* bones [[buffer(3)]],
                           constant PoseUniforms& p [[buffer(4)]]) {
-    const UnitVertexIn v = vertices[vid];
     const UnitInstanceIn inst = instances[iid];
+    float scroll;
+    const UnitVertexIn v = groundVertex(vertices[vid], vid, inst, bones, p, scroll);
 
     float3 local;
     const BoneTransformIn bone = unitBone(bones, instances, iid, v, inst, p, local);
@@ -353,6 +380,7 @@ vertex UnitOut unitVertex(uint vid [[vertex_id]],
         applyBuilderAimNormal(rotateBy(boneRotation, float3(v.normal)), bone, inst, p), inst);
 
     UnitOut out;
+    out.treadOffset = scroll;
     out.position = u.viewProjection * float4(world, 1.0);
     out.normal = spunNormal;
     out.world = world;

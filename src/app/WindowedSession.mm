@@ -2372,7 +2372,8 @@ int runWindowed(const Session& session) {
                     responsiveDrawScratch.push_back(draw.id);
                 }
             }
-            units.gatherForDrawing(clock.alpha(), &lodEye, responsiveDrawScratch, elapsed);
+            units.gatherForDrawing(clock.alpha(), &lodEye, responsiveDrawScratch, elapsed,
+                                   &map->field);
 
             // WHAT IS BEING BUILT, as something to look at. Before the upload below, because
             // this is where a blueprint's model comes into existence: a construction is the

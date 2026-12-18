@@ -239,8 +239,9 @@ vertex float4 unitShadowVertex(uint vid [[vertex_id]],
                                const device UnitInstanceIn* instances [[buffer(2)]],
                                const device BoneTransformIn* bones [[buffer(3)]],
                                constant PoseUniforms& p [[buffer(4)]]) {
-    const UnitVertexIn v = vertices[vid];
     const UnitInstanceIn inst = instances[iid];
+    float scroll;
+    const UnitVertexIn v = groundVertex(vertices[vid], vid, inst, bones, p, scroll);
 
     float3 local;
     unitBone(bones, instances, iid, v, inst, p, local);

@@ -41,9 +41,10 @@ vertex float4 outlineVertex(uint vid [[vertex_id]],
                             const device BoneTransformIn* bones [[buffer(3)]],
                             constant PoseUniforms& p [[buffer(4)]],
                             const device uint* selected [[buffer(5)]]) {
-    const UnitVertexIn v = vertices[vid];
     const uint source = selected[iid];
     const UnitInstanceIn inst = instances[source];
+    float scroll;
+    const UnitVertexIn v = groundVertex(vertices[vid], vid, inst, bones, p, scroll);
 
     float3 local;
     const BoneTransformIn bone = unitBone(bones, instances, source, v, inst, p, local);
@@ -293,6 +294,14 @@ static float3 derivativeMappedNormal(float3 geometricNormal, float3 world, float
     return shadingNormal;
 }
 
+// Wrap after interpolation, not per vertex: the belt runs across the entire
+// atlas width. Keep the unwrapped gradients at the seam for mip selection.
+static float4 unitTexel(texture2d<float> tex, sampler texSampler, float2 uv, float scroll) {
+    if (scroll == 0.0) return tex.sample(texSampler, uv);
+    return tex.sample(texSampler, float2(fract(uv.x + scroll), uv.y),
+                      gradient2d(dfdx(uv), dfdy(uv)));
+}
+
 fragment float4 unitFragment(UnitOut in [[stage_in]],
                              constant Uniforms& u [[buffer(1)]],
                              texture2d<float> diffuse [[texture(0)]],
@@ -311,7 +320,7 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
     // the mask lives in that texture's alpha and there is nothing to read.
     float4 tex1 = float4(0.62, 0.62, 0.60, 0.0);
     if (u.hasTexture > 0.5) {
-        tex1 = diffuse.sample(texSampler, in.uv);
+        tex1 = unitTexel(diffuse, texSampler, in.uv, in.treadOffset);
     }
 
     // Neutral shading texture: no self-illumination, no reflectivity, and no
@@ -322,7 +331,7 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
     // from tex1 and is unaffected either way.
     float4 tex2 = float4(0.0, 0.0, 0.0, 0.0);
     if (u.hasTexture2 > 0.5) {
-        tex2 = shading.sample(texSampler, in.uv);
+        tex2 = unitTexel(shading, texSampler, in.uv, in.treadOffset);
     }
 
     // A PROP's normal map, when it has one. The shading slot carries it rather than
@@ -347,7 +356,7 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
     } else if (u.supremeCommanderShading > 0.5 && u.hasUnitNormals > 0.5) {
         // Retail mesh.fx:594 says `.gaa`: X is GREEN, Y is ALPHA, then Z is
         // reconstructed. The former float2(a,g) reading reversed those authored axes.
-        const float4 normalSample = normals.sample(texSampler, in.uv2);
+        const float4 normalSample = unitTexel(normals, texSampler, in.uv2, in.treadOffset);
         const float2 packed = normalSample.ga * 2.0 - 1.0;
         shadingNormal = derivativeMappedNormal(in.normal, in.world, in.uv2, packed);
     }

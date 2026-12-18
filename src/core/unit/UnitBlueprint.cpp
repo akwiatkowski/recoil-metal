@@ -1057,6 +1057,15 @@ std::expected<unitdef::UnitDef, lua::ParseError> load(std::string_view source,
                 def.modelPath = std::string{*named};
             }
             def.lodCutoff = numberOr(lods->items.front(), "LODCutoff", 0.0f);
+            if (const auto* treads = display->path("MovementEffects", "Land", "Treads");
+                treads && flagAt(*treads, "ScrollTreads")) {
+                const float rate = numberOr(*treads, "ScrollMultiplier", 1.0f)
+                                   / scmap::kElmosPerOgrid;
+                const auto count = std::min(lods->items.size(), def.treadCyclesPerElmo.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (flagAt(lods->items[i], "Scrolling")) def.treadCyclesPerElmo[i] = rate;
+                }
+            }
             // Retail's faction-shader pick lives on EVERY LOD entry (XSL0101_unit.bp:
             // each names `ShaderName = 'Seraphim'` beside its `LookupName`), and all
             // entries of one blueprint agree — so the first carries the batch's answer.

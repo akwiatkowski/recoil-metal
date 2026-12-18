@@ -3,11 +3,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/map/ProceduralField.hpp"
+#include "core/model/Model.hpp"
 #include "core/scene/UnitPlacement.hpp"
+#include "core/unit/UnitBlueprint.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
+#include <numbers>
 #include <set>
 #include <vector>
 
@@ -27,6 +29,76 @@ namespace {
 }
 
 } // namespace
+
+TEST_CASE("ground motion separates tyres, tread strips and hull on a shared bone", "[ground-motion]") {
+    const auto def = rm::unitbp::load(R"(
+        UnitBlueprint {
+            Physics = { MaxSpeed = 4, MotionType = 'RULEUMT_Land' },
+            Display = {
+                Mesh = { LODs = { { Scrolling = true }, { Scrolling = false } } },
+                MovementEffects = { Land = { Treads = {
+                    ScrollTreads = true, ScrollMultiplier = 0.5,
+                } } },
+            },
+        })", "test_unit.bp");
+    REQUIRE(def.has_value());
+
+    rm::Model model;
+    model.family = rm::Family::SupremeCommander;
+    model.bones.push_back({.name = "Hull"});
+    // Two halves of a tyre with a UV seam. The sidewall must spin even
+    // though only the first triangle uses the scrolling strip.
+    model.vertices = {
+        {.position = {2, 1, 1}, .uv = {0, 0.91f}, .boneIndex = 0},
+        {.position = {2, 2, 2}, .uv = {0, 0.99f}, .boneIndex = 0},
+        {.position = {2, 1, 3}, .uv = {1, 0.99f}, .boneIndex = 0},
+        {.position = {2, 1, 1}, .uv = {0, 0}, .boneIndex = 0},
+        {.position = {2, 1, 3}, .uv = {1, 0}, .boneIndex = 0},
+        {.position = {2, 0, 2}, .uv = {1, 0.5f}, .boneIndex = 0},
+        {.position = {-2, 0, -4}, .uv = {0, 0.91f}, .boneIndex = 0},
+        {.position = {-2, 0, 4}, .uv = {1, 0.91f}, .boneIndex = 0},
+        {.position = {-1, 0, -4}, .uv = {0, 0.99f}, .boneIndex = 0},
+        {.position = {0, 2, -1}, .uv = {0, 0.91f}, .boneIndex = 0},
+        {.position = {0, 2, 1}, .uv = {1, 0.8f}, .boneIndex = 0},
+        {.position = {1, 2, 0}, .uv = {0, 0.8f}, .boneIndex = 0},
+    };
+    model.indices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const auto rig = rm::resolveGroundMotion(model, def->treadCyclesPerElmo[0]);
+    REQUIRE(rig.vertices.size() == model.vertices.size());
+    CHECK(rig.vertices[5].axleY == Approx(1));
+    CHECK(rig.vertices[5].axleZ == Approx(2));
+    CHECK(rig.vertices[0].tread == 0.0f); // no double scrolling on a spinning tyre
+    CHECK(rig.vertices[6].inverseRadius == 0.0f);
+    CHECK(rig.vertices[6].tread == 1.0f);
+    CHECK(rig.vertices[9].tread == 0.0f);
+    CHECK(rm::resolveGroundMotion(model, def->treadCyclesPerElmo[1]).vertices.empty());
+
+    rm::UnitInstance draw{.scale = 2.0f};
+    rm::placeGroundVehicle(draw, rig, 18.0f, nullptr);
+    CHECK(draw.wheelTravel * rig.vertices[5].inverseRadius == Approx(9.0f));
+    CHECK(draw.treadOffset == Approx(0.125f)); // 18 elmos, 0.5 cycles per 8 elmos
+    rm::placeGroundVehicle(draw, rig, 0.0f, nullptr);
+    CHECK(draw.wheelTravel == 0.0f);
+    CHECK(draw.treadOffset == 0.0f);
+}
+
+TEST_CASE("ground motion samples a turning footprint without re-aiming the hull", "[ground-motion]") {
+    const rm::HeightField dip{.squaresX = 2, .squaresZ = 2, .baseHeight = 10.0f,
+                              .heightScale = 0.5f, .raw = {1,1,1, 0,0,0, 1,1,1}};
+    const rm::GroundMotion rig{.halfWidth = 4, .halfLength = 8, .bottom = 0.125f};
+    rm::UnitInstance draw{.position = {8, 10, 8}, .scale = 1, .rotationX = 0.1f};
+    rm::placeGroundVehicle(draw, rig, 0, &dip);
+    CHECK(draw.position[1] == Approx(10.25f));
+    CHECK(draw.rotationX == 0.1f);
+    draw.position[1] = 10;
+    draw.rotationY = std::numbers::pi_v<float> / 2.0f;
+    rm::placeGroundVehicle(draw, rig, 0, &dip);
+    CHECK(draw.position[1] == Approx(10.0625f));
+
+    draw.position[1] = 50;
+    rm::placeGroundVehicle(draw, rig, 0, &dip);
+    CHECK(draw.position[1] == 50.0f); // carried, not resting on the ground
+}
 
 TEST_CASE("scattered instances sit on the terrain") {
     const auto field = mixedField();

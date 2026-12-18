@@ -14,6 +14,7 @@
 namespace rm {
 
 struct BuilderAimRig;
+struct Model;
 
 // One drawn instance of a model. Uploaded straight to the GPU as per-instance
 // data, so the layout is fixed and asserted below.
@@ -79,6 +80,10 @@ struct UnitInstance {
     /// both run home at the same SPEED rather than the same fraction.
     float recoilTelescope = 0.0f;
 
+    /// Distance in mesh units for axle rotation; cyclic U offset for track strips.
+    float wheelTravel = 0.0f;
+    float treadOffset = 0.0f;
+
     /// CPU measurement of the current drawn barrel versus a world-space direction
     /// (e.g. initial projectile velocity): 0 degrees aligned, 180 reversed.
     /// Supply independently identified base/tip points on the SAME barrel bone,
@@ -93,9 +98,32 @@ struct UnitInstance {
         const std::array<float, 3>& worldDirection) const noexcept;
 };
 
-static_assert(sizeof(UnitInstance) == 80,
+static_assert(sizeof(UnitInstance) == 88,
               "UnitInstance must stay tightly packed — the shader reads it as a "
-              "packed_float3, two floats, a packed_float4 and eleven floats");
+              "packed_float3, two floats, a packed_float4 and thirteen floats");
+
+/// Wheel rims can share a bone with the hull, even on a wheeled vehicle.
+/// One row per vertex on equipped models only, uploaded after the baked poses.
+struct GroundVertex {
+    float axleY = 0.0f;
+    float axleZ = 0.0f;
+    float inverseRadius = 0.0f;
+    float tread = 0.0f;
+};
+static_assert(sizeof(GroundVertex) == 16);
+
+struct GroundMotion {
+    std::vector<GroundVertex> vertices;
+    float treadCyclesPerElmo = 0.0f;
+    float halfWidth = 0.0f;
+    float halfLength = 0.0f;
+    float bottom = 0.0f;
+};
+
+[[nodiscard]] GroundMotion resolveGroundMotion(const Model& model, float treadCyclesPerElmo);
+
+void placeGroundVehicle(UnitInstance& instance, const GroundMotion& motion,
+                        float distanceElmos, const HeightField* field) noexcept;
 
 /// The drawn recoil slide per unit slot: one scalar per channel (rack and
 /// telescope), 0 at rest to 1 fully kicked. Two channels because retail runs

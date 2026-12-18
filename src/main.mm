@@ -323,7 +323,7 @@ int main(int argc, const char* argv[]) {
         }
         units.publish(0);
         units.publish(0);
-        units.gatherForDrawing();
+        units.gatherForDrawing(1.0f, nullptr, {}, 0.0f, &map->field);
 
         // Before anything is uploaded: setUnits seeds every ring slot from the
         // instances as they stand, so a marched scene is correct even on the

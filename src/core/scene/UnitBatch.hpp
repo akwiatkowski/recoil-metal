@@ -166,6 +166,8 @@ struct UnitBatch {
     /// stride: one cycle covers `speed x duration / walkRate`. 1 when unstated.
     float animationWalkRate = 1.0f;
 
+    GroundMotion groundMotion;
+
     /// Optional authored construction-arm rig for this exact model. Its subtree flags are baked
     /// into the batch's bone buffer; yaw and pitch remain per UnitInstance.
     BuilderAimRig builderAim;

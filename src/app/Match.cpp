@@ -2834,7 +2834,7 @@ void march(UnitScene& scene, const rm::HeightField& field, PassabilitySet& passa
     // Alpha 1 explicitly: a marched scene is a capture of one tick, and a blend of two would
     // make the screenshot depend on where the pre-run happened to stop.
     scene.publish(scene.snapshotCurrent.tick);
-    scene.gatherForDrawing(1.0f);
+    scene.gatherForDrawing(1.0f, nullptr, {}, 0.0f, &field);
     scene.poseCombatParticles(dust);
     scene.combatEffectState.attachments.clear();
 

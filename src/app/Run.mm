@@ -821,7 +821,7 @@ int runOffscreenBenchmark(const Session& session) {
                 const auto sample = [&](std::size_t count) {
                     for (std::size_t frame = 0; frame < count; ++frame) {
                         // Mid-tick includes the interpolation and pose paths.
-                        units.gatherForDrawing(0.5f, &position);
+                        units.gatherForDrawing(0.5f, &position, {}, 0.0f, &map->field);
                     }
                 };
                 sample(bench.warmup);

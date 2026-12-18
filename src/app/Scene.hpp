@@ -541,6 +541,10 @@ struct UnitScene {
     std::map<rm::UnitTypeIndex, LodLevel> lodOfType;
     static constexpr float kLodElmosPerCutoff = 2.0f;
 
+    /// Generation last drawn coarse in each slot. A replacement starts fine
+    /// inside the transition band, even if its predecessor was far away.
+    std::vector<rm::Generation> coarseGenerations;
+
     // Where each live unit ended up in `drawScratch`, by slot: which batch, and which index
     // within it. Empty for a slot that is dead or was never filled. This is what turns a
     // handle back into something the renderer can outline.
@@ -1138,7 +1142,7 @@ struct UnitScene {
     /// wants: the same command captures the same facing every run.
     void gatherForDrawing(float alpha = 1.0f, const std::array<float, 3>* eye = nullptr,
                           std::span<const rm::sim::UnitId> currentUnits = {},
-                          float dtSeconds = 0.0f) {
+                          float dtSeconds = 0.0f, const rm::HeightField* field = nullptr) {
         // FROM THE SNAPSHOTS, not from the store (§7 P7.1/P7.2). This used to walk
         // `store.transforms()` and `store.motion()` directly, which is why motion stepped at
         // the tick rate: a frame drew wherever the sim happened to be, and there was no second
@@ -1159,6 +1163,8 @@ struct UnitScene {
             batch.clear();
         }
         drawIndexOf.assign(store.slotCount(), rm::SelectionEntry{});
+        const bool chooseLod = eye != nullptr && !lodOfType.empty();
+        if (chooseLod) coarseGenerations.resize(store.slotCount());
         shieldScratch.clear();
 
         refreshViewerContacts();
@@ -1224,26 +1230,31 @@ struct UnitScene {
                 if (!visibleToViewer(unit.id)) {
                     continue;  // ADR-037 fog: nothing staged, nothing merged
                 }
-                std::size_t batch = batchOf(unit.type);
-                if (batch == kNoBatch || batch >= drawScratch.size()) {
+                const std::size_t fineBatch = batchOf(unit.type);
+                if (fineBatch >= drawScratch.size()) {
                     continue;  // a type with no batch: nothing to draw it with
                 }
-                // Far enough for the coarse mesh? Distance to the CAMERA, all three
-                // axes — zooming out is flying up, and height is most of the
-                // distance that matters.
-                if (eye != nullptr) {
-                    if (const auto lod = lodOfType.find(unit.type);
-                        lod != lodOfType.end() && lod->second.batch < drawScratch.size()) {
+                StagedDraw draw{.batch = fineBatch};
+                if (chooseLod) {
+                    const auto lod = lodOfType.find(unit.type);
+                    if (lod != lodOfType.end() && lod->second.batch < drawScratch.size()) {
+                        // Zoom moves the eye vertically. Hold the current mesh through
+                        // small reversals, staggering the band from 5 to 12 percent
+                        // by slot so a whole formation never switches in lockstep.
                         const float dx = unit.position[0] - (*eye)[0];
                         const float dy = unit.position[1] - (*eye)[1];
                         const float dz = unit.position[2] - (*eye)[2];
-                        const float cutoff = lod->second.cutoffElmos;
+                        const auto slot = unit.id.index;
+                        const bool coarse = coarseGenerations[slot] == unit.id.generation;
+                        const auto stagger = (slot * 2654435761u) >> 29;
+                        const float band = 0.05f + 0.01f * static_cast<float>(stagger);
+                        const float cutoff = lod->second.cutoffElmos * (coarse ? 1 - band : 1 + band);
                         if (dx * dx + dy * dy + dz * dz > cutoff * cutoff) {
-                            batch = lod->second.batch;
+                            draw.batch = lod->second.batch;
                         }
                     }
                 }
-                StagedDraw draw{.batch = batch};
+                draw.instance = instanceFor(unit, fineBatch, draw.batch, field);
                 const rm::sim::UnitCatalog::ShieldInfo& shield =
                     catalog.shield(unit.type);
                 if (unit.shieldActive && shield.exists()
@@ -1253,7 +1264,6 @@ struct UnitScene {
                         rm::sim::fxToFloat(shield.verticalOffsetElmos);
                     draw.shieldRadius = rm::sim::fxToFloat(shield.radiusElmos);
                 }
-                draw.instance = instanceFor(unit, batch);
                 staged[i] = draw;
             }
         });
@@ -1274,9 +1284,13 @@ struct UnitScene {
             // Still keyed by SLOT, because that is what selection and picking name a
             // unit by, and a snapshot entry carries the id it came from.
             const auto slot = static_cast<std::size_t>(unit.id.index);
+            const auto fineBatch = batchOf(unit.type);
             if (slot < drawIndexOf.size()) {
                 drawIndexOf[slot] =
                     rm::SelectionEntry{.batch = batch, .instance = drawScratch[batch].size()};
+                if (chooseLod) {
+                    coarseGenerations[slot] = batch != fineBatch ? unit.id.generation : 0;
+                }
             }
             rm::UnitInstance instance = draw.instance;
             // The turret pose arrived on the DrawUnit — the sim's own scalars,
@@ -1375,7 +1389,8 @@ struct UnitScene {
     /// comes from the TYPE and the ARMY rather than from the tick — the scale, the colour, and
     /// the animation clip the stride is measured against.
     [[nodiscard]] rm::UnitInstance instanceFor(const rm::DrawUnit& unit,
-                                               std::size_t batch) const {
+                                               std::size_t batch, std::size_t drawnBatch,
+                                               const rm::HeightField* field) const {
         rm::UnitInstance instance{};
         instance.position = unit.position;
         instance.rotationY = unit.rotationY;
@@ -1390,6 +1405,13 @@ struct UnitScene {
 
         const auto type = static_cast<std::size_t>(unit.type);
         instance.scale = type < typeScale.size() ? typeScale[type] : 1.0f;
+        if (!batches[batch].groundMotion.vertices.empty()) {
+            // Contact stays on the fine footprint across a LOD switch. Only read
+            // wheel records when the drawn mesh has its own table.
+            const auto& gear = batches[drawnBatch].groundMotion;
+            rm::placeGroundVehicle(instance, batches[batch].groundMotion,
+                                   gear.vertices.empty() ? 0.0f : unit.distanceTravelledElmos, field);
+        }
 
         // The army's colour. `kNoArmy` and an out-of-range owner both get the first palette
         // entry, which is what a decorative crowd should look like — the alternative, treating

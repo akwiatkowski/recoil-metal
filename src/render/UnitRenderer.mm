@@ -400,8 +400,15 @@ void Renderer::setUnits(std::span<const dds::Texture> textures, std::span<const 
         uploaded.indexBuffer =
             device_->newBuffer(model.indices.data(), model.indices.size() * sizeof(std::uint32_t),
                                MTL::ResourceStorageModeShared);
-        uploaded.boneBuffer = device_->newBuffer(poses.data(), poses.size() * sizeof(BoneTransform),
-                                                 MTL::ResourceStorageModeShared);
+        const auto& gear = batch.groundMotion.vertices;
+        const std::size_t poseBytes = poses.size() * sizeof(BoneTransform);
+        const std::size_t gearBytes = gear.size() * sizeof(GroundVertex);
+        uploaded.boneBuffer = device_->newBuffer(poseBytes + gearBytes, MTL::ResourceStorageModeShared);
+        if (uploaded.boneBuffer != nullptr) {
+            auto* bytes = static_cast<std::byte*>(uploaded.boneBuffer->contents());
+            std::memcpy(bytes, poses.data(), poseBytes);
+            if (!gear.empty()) std::memcpy(bytes + poseBytes, gear.data(), gearBytes);
+        }
         // kMaxFramesInFlight copies of the instances, not one: a scene whose
         // units move rewrites this every frame, and a single copy would be
         // written while the GPU is still reading it. Seeded with the same data

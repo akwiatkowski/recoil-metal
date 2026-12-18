@@ -890,6 +890,8 @@ struct UnitDef {
     /// directory scan to find), and vehicles that roll rather than stride
     /// carry none at all.
     std::string animationWalk;
+    /// Land tread material scroll, by mesh LOD. Zero for ordinary UV atlases.
+    std::array<float, 2> treadCyclesPerElmo{};
     /// `Display.AnimationWalkRate`: playback rate at top speed, so the ground
     /// covered in one cycle is `speed x duration / rate`. 1 when unstated.
     float animationWalkRate = 1.0f;
