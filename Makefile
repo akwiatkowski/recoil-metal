@@ -215,6 +215,15 @@ test-opening-ui: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
 	  --window 1600 900 --backing 1 --mute --opening-acceptance $(BUILD)/opening.png
 
+.PHONY: test-economy-ui
+test-economy-ui: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --backing 1 --mute --play 10 --replay-commands tests/fixtures/hud-toggle.commands \
+	  --extractor-acceptance $(BUILD)/extractor.png
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --backing 1 --mute --play 405 --replay-commands tests/fixtures/hud-production.commands \
+	  --recovery-acceptance $(BUILD)/recovery.png
+
 .PHONY: test-upgrade-ui
 .PHONY: test-build-preview
 test-build-preview: build check-fa

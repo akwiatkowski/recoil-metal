@@ -3303,7 +3303,15 @@ int runWindowed(const Session& session) {
         case Workflow::Products: break;
         case Workflow::Preview: inputStage = 100; break;
         case Workflow::Opening: inputStage = 150; break;
+        case Workflow::Extractor: inputStage = 200; break;
+        case Workflow::Recovery: inputStage = 250; break;
         }
+        rm::sim::UnitId inputExtractor{};
+        rm::sim::Mag initialMassRate{}, initialEnergyRate{};
+        rm::CommandId inputProductionId = rm::kInvalidCommandId;
+        std::uint32_t stalledCount = 0;
+        float stalledProgress = 0;
+        std::size_t initialTankCount = 0;
         rm::sim::Resources openingBank{};
         rm::sim::Mag openingIncome{};
         std::array<float, 2> openingSite{};
@@ -3507,6 +3515,7 @@ int runWindowed(const Session& session) {
                     window.stop();
                 };
 #include "app/OpeningAcceptance.inc"
+#include "app/EconomyAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;

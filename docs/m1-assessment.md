@@ -35,6 +35,10 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
   refused; ACU placed a second extractor and land factory. Foundation IDs 1
   and 2; increased mass income and the selected factory tray verified. The
   Standard 1× workflow passed at tick 454 without an injected factory.
+- W4: `test-economy-ui` covers extractor selection 2:1 → 2:2 with mass/s
+  2.50 → 3.83 (11). The factory held job 2 at 40% progress during shortage,
+  then resumed at full funding after a native ACU generator raised energy/s
+  from 5 to 25. All 18 remaining tanks completed without reissue (13).
 
 ## Harness failures, separate from gameplay
 

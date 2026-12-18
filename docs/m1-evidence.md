@@ -14,6 +14,8 @@ mise exec -- python3 tools/input_acceptance.py --binary "$b/recoil-metal" --map 
   --gamedata "$RM_FA_ROOT/gamedata" --output "$out/native" --profiles standard --backings 1 --factories UEB0101
 # O: ACU opening without a supplied factory.
 mise exec -- make test-opening-ui BUILD="$b"
+# E: native upgrade and recovery after independent replay setups.
+mise exec -- make test-economy-ui BUILD="$b"
 # P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
 for t in test-build-preview test-upgrade-ui test-guard-ui verify; do
   mise exec -- make "$t" BUILD="$b" GOLDEN_SHOT="$out/verdict.png" >"$out/$t.log" 2>&1
@@ -40,9 +42,9 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 08 | O `--opening-acceptance` | Verify valid ghost, matching accepted order and foundation, selection and engineer tray |
 | 09 | N `UEL0105`, `UEL0201` | Supplied factory only |
 | 10 | N production pagination; C unit_scenarios, command_queue | Cancellation is not reorder |
-| 11 | N T2 upgrade; U; C unit_scenarios; R `extractor-upgrade 410 UEB1202` | Check replacement and income, not only progress |
+| 11 | N T2 factory; E extractor; U | Native selection transfer and income after upgrade |
 | 12 | N Assist; R `assist 46 UEL0001`; C assist, match, reclaim | Direct repair/reclaim initially unproven |
-| 13 | C economy, hud; R `production 405 UEB0101` then `production 700 UEB0101` | Compare funding, then actively restore supply |
+| 13 | E recovery from `hud-production.commands` at 405 s | Observe HUD shortage, pause the same job, build power, resume, finish original batch |
 | 14 | C fa_intel C-007/C-285; N scout | Manual reveal and retreat not covered |
 | 15 | N Attack; C unit_scenarios role test; V combat | N cancels before damage |
 | 16 | H; V attacker wave | Idle defeat is not defense |
