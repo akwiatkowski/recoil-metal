@@ -623,12 +623,14 @@ fragment float4 unitFragment(UnitOut in [[stage_in]],
 struct ShieldIn {
     packed_float3 centre;
     float radius;
+    float strength;
 };
 struct ShieldOut {
     float4 position [[position]];
     float3 ray;
     float3 centre [[flat]];
     float radius [[flat]];
+    float strength [[flat]];
 };
 
 vertex ShieldOut shieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -638,6 +640,7 @@ vertex ShieldOut shieldVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
     ShieldOut out;
     out.centre = float3(shield.centre) - u.cameraPosition;
     out.radius = shield.radius;
+    out.strength = saturate(shield.strength);
     const float2 corner = float2(vid & 1u, vid >> 1u) * 2.0 - 1.0;
     const float d2 = dot(out.centre, out.centre);
     const float r2 = shield.radius * shield.radius;
@@ -681,7 +684,10 @@ fragment ShieldPixel shieldFragment(ShieldOut in [[stage_in]], constant Uniforms
     const float rim = powr(grazing, 5.0);
     // Art direction: cyan glass with a narrow, ice-white luminous rim.
     const float3 colour = mix(float3(0.10, 0.48, 0.88), float3(0.72, 1.4, 1.8), rim);
-    const float4 tint = float4(colour, (0.055 + 0.63 * rim) * coverage);
+    // A weak but still protective field keeps a visible outline at one
+    // third opacity. Full strength preserves the original rim contrast.
+    const float opacity = mix(1.0 / 3.0, 1.0, in.strength);
+    const float4 tint = float4(colour, (0.055 + 0.63 * rim) * coverage * opacity);
     return ShieldPixel{tint, clip.z / clip.w};
 }
 )MSL";

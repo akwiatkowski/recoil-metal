@@ -9,8 +9,9 @@ namespace rm {
 struct ShieldInstance {
     std::array<float, 3> centre;
     float radius;
+    float strength; ///< Remaining charge, normalized against the live maximum.
 };
 
-static_assert(sizeof(ShieldInstance) == 4 * sizeof(float));
+static_assert(sizeof(ShieldInstance) == 5 * sizeof(float));
 
 } // namespace rm

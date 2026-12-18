@@ -73,8 +73,14 @@ TEST_CASE("shield instances follow interpolated centres and disappear when switc
     CHECK(scene.shieldScratch[0].centre[0] == Approx(10));
     CHECK(scene.shieldScratch[0].centre[1] == Approx(4));
     CHECK(scene.shieldScratch[0].radius == Approx(80));
-    scene.store.health()[id.index].shield.current = {};
+    CHECK(scene.shieldScratch[0].strength == Approx(1));
+    scene.store.health()[id.index].shield.current = rm::sim::Mag::fromInt(25);
     scene.publish(3);
+    scene.gatherForDrawing();
+    REQUIRE(scene.shieldScratch.size() == 1);
+    CHECK(scene.shieldScratch[0].strength == Approx(0.25f));
+    scene.store.health()[id.index].shield.current = {};
+    scene.publish(4);
     scene.gatherForDrawing();
     CHECK(scene.shieldScratch.empty());
 }

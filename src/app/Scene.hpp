@@ -1279,7 +1279,10 @@ struct UnitScene {
             const rm::DrawUnit& unit = drawUnits[i];
             const std::size_t batch = draw.batch;
             if (draw.shieldRadius > 0.0f) {
-                shieldScratch.push_back({draw.shieldCentre, draw.shieldRadius});
+                const auto& shield = store.health()[unit.id.index].shield;
+                const float strength = rm::sim::magToFloat(shield.current)
+                                     / rm::sim::magToFloat(shield.maximum);
+                shieldScratch.push_back({draw.shieldCentre, draw.shieldRadius, strength});
             }
             // Still keyed by SLOT, because that is what selection and picking name a
             // unit by, and a snapshot entry carries the id it came from.
