@@ -14,6 +14,11 @@
 #include "support/FxMatchers.hpp"
 #include "support/TestRoster.hpp"
 
+extern "C" {
+#include "lauxlib.h"
+#include "lua.h"
+}
+
 #include <cstdint>
 #include <algorithm>
 #include <deque>
@@ -467,6 +472,225 @@ TEST_CASE("C-318: a registered ScriptModule/ScriptClass fires OnPreCreate, OnCre
     CHECK(host.errors().empty());
 
     std::filesystem::remove_all(scratch);
+}
+
+TEST_CASE("A task can cancel its pending state Main before its first beat",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    host.registerTask("CancelMain", {.source = R"lua(
+        TypeClass = Class() {
+            OnCreate = function(self) ChangeState(self, self.Idle) end,
+            Idle = State {
+                Main = function(self) started = true end,
+                TaskTick = function(self)
+                    self.__mainthread:Destroy()
+                    return started and 1 or -1
+                end,
+            },
+        }
+    )lua"});
+    rm::sim::ScriptTaskState state;
+    host.onCreate({}, "CancelMain", {}, state);
+    CHECK(host.taskTick({}, "CancelMain", {}, state)
+          == static_cast<std::int32_t>(rm::sim::ScriptTaskStatus::Done));
+    host.pump(1);
+    CHECK(luaL_dostring(host.lua(), "assert(not started)") == LUA_OK);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("Gameplay forks append to the current FIFO and wake on retail beats",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    REQUIRE(luaL_dostring(host.lua(), R"lua(
+        order = 0
+        local function mark(n) order = order * 10 + n end
+        local first
+        first = ForkThread(function(a, b, c)
+            assert(CurrentThread() == first and b == nil)
+            mark(a)
+            ForkThread(mark, c)
+            WaitTicks(2)
+            mark(4)
+            WaitTicks(1)
+            mark(6)
+        end, 1, nil, 3)
+        ForkThread(function()
+            mark(2)
+            WaitTicks(0)
+            mark(5)
+            WaitSeconds(0.5)
+            woke = GetGameTick()
+        end)
+        ForkThread(function()
+            WaitTicks(3)
+            mark(7)
+        end)
+    )lua") == LUA_OK);
+    CHECK(host.taskGlobalNumber("order") == 0);
+    host.pump(10);
+    CHECK(host.taskGlobalNumber("order") == 123);
+    host.pump(11);
+    CHECK(host.taskGlobalNumber("order") == 12345);
+    host.pump(12);
+    CHECK(host.taskGlobalNumber("order") == 1234567);
+    host.pump(14);
+    CHECK(host.taskGlobalNumber("woke") == -1);
+    host.pump(15);
+    CHECK(host.taskGlobalNumber("woke") == 15);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("Gameplay signals resume matching waiters once at the tail of this pass",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    REQUIRE(luaL_dostring(host.lua(), R"lua(
+        order = 0
+        local function mark(n) order = order * 10 + n end
+        local meta = { __eq = function() return true end }
+        local event, other = setmetatable({}, meta), setmetatable({}, meta)
+        EventSignal(event)
+        ForkThread(function() WaitFor(event); mark(4); WaitFor(event); mark(8) end)
+        ForkThread(function() WaitFor(event); mark(5) end)
+        ForkThread(function() WaitFor(other); mark(7) end)
+        local paused = ForkThread(function() SuspendCurrentThread(); mark(6) end)
+        local doomed = ForkThread(function() WaitFor(event); mark(9) end)
+        ForkThread(function()
+            mark(1)
+            ForkThread(mark, 3)
+            KillThread(doomed)
+            EventSignal(event)
+            EventSignal(event)
+            ResumeThread(paused)
+            ResumeThread(paused)
+            WaitTicks(2)
+            EventSignal(other)
+            EventSignal(event)
+        end)
+        ForkThread(mark, 2)
+    )lua") == LUA_OK);
+    host.pump(0);
+    CHECK(host.taskGlobalNumber("order") == 123456);
+    host.pump(1);
+    CHECK(host.taskGlobalNumber("order") == 12345678);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("A gameplay state can replace its own Main through a nested entry hook",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    REQUIRE(luaL_dostring(host.lua(), R"lua(
+        runs = 0
+        local Machine = Class() {
+            OnCreate = function(self) ChangeState(self, 'Start') end,
+            Start = State {
+                Main = function(self)
+                    WaitTicks(1)
+                    ChangeState(self, self.Transient)
+                    error('old Main ran after replacement')
+                end,
+                OnExitState = function(self) self.exited = true end,
+            },
+            Transient = State {
+                OnEnterState = function(self) ChangeState(self, 'Ready') end,
+                Main = function() error('transient Main started') end,
+            },
+            Ready = State {
+                Main = function(self)
+                    assert(self.exited and self.__mainthread == CurrentThread())
+                    runs = runs + 1
+                    ChangeState(self, self.Ready)
+                    WaitTicks(1)
+                    runs = runs + 1
+                end,
+            },
+        }
+        Machine()
+    )lua") == LUA_OK);
+    host.pump(0);
+    CHECK(host.taskGlobalNumber("runs") == 0);
+    host.pump(1);
+    CHECK(host.taskGlobalNumber("runs") == 1);
+    host.pump(2);
+    CHECK(host.taskGlobalNumber("runs") == 2);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("Unit teardown cancels only its own timed, parked and nested gameplay threads",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    lua_State* lua = host.lua();
+    REQUIRE(luaL_dostring(lua, R"lua(
+        owner, event = {}, {}
+        calls = 0
+        local function run(self, n)
+            ForkThread(function() WaitFor(event); calls = calls + n end)
+            WaitTicks(2)
+            calls = calls + n
+        end
+        ForkThread(run, owner, 1)
+        ForkThread(run, {}, 10)
+    )lua") == LUA_OK);
+    host.pump(0);
+    lua_getglobal(lua, "owner");
+    host.killThreads(-1);
+    REQUIRE(lua_istable(lua, -1));
+    lua_pop(lua, 1);
+    REQUIRE(luaL_dostring(lua, "EventSignal(event)") == LUA_OK);
+    host.pump(1);
+    CHECK(host.taskGlobalNumber("calls") == 20);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("Retiring a script task cancels its sleeping state and teardown forks",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    host.registerTask("Sleeping", {.source = R"lua(
+        TypeClass = Class() {
+            OnCreate = function(self) ChangeState(self, self.Idle) end,
+            Idle = State {
+                Main = function(self)
+                    phase = 1
+                    WaitTicks(2)
+                    phase = 3
+                end,
+                OnDestroy = function(self)
+                    phase = 2
+                    ForkThread(function() phase = 4 end, self)
+                end,
+            },
+        }
+    )lua"});
+    rm::sim::ScriptTaskState state;
+    host.onCreate({}, "Sleeping", {}, state);
+    host.pump(0);
+    CHECK(host.taskGlobalNumber("phase") == 1);
+    host.onDestroy({}, "Sleeping", {}, state);
+    host.pump(1);
+    CHECK(host.taskGlobalNumber("phase") == 2);
+    CHECK(host.errors().empty());
+}
+
+TEST_CASE("An error after a gameplay wait kills only the failing coroutine",
+          "[script-scheduler]") {
+    rm::vfs::Vfs content;
+    rm::app::ScriptHost host{content};
+    REQUIRE(luaL_dostring(host.lua(), R"lua(
+        ForkThread(function() WaitTicks(1); error('broken worker') end)
+        ForkThread(function() WaitTicks(1); progress = 1; WaitTicks(1); progress = 2 end)
+    )lua") == LUA_OK);
+    host.pump(0);
+    host.pump(1);
+    CHECK(host.taskGlobalNumber("progress") == 1);
+    host.pump(2);
+    CHECK(host.taskGlobalNumber("progress") == 2);
+    REQUIRE(host.errors().size() == 1);
+    CHECK(host.errors().front().find("broken worker") != std::string::npos);
 }
 
 TEST_CASE("C-318: ScriptHost runs a shipped-shape state task through ChangeState") {

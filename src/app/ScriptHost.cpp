@@ -1,6 +1,7 @@
 #include "app/ScriptHost.hpp"
 
 #include "app/FafAi.hpp"
+#include "core/sim/TickRate.hpp"
 
 extern "C" {
 #include "lauxlib.h"
@@ -29,9 +30,7 @@ constexpr const char* kBootstrap = R"lua(
 -- the instance keeps its fields across `ChangeState` while method lookup
 -- moves to the new state — including sibling states reached through the
 -- chained class. `OnExitState`/`OnEnterState` fire around the switch when
--- present. Retail also kills the old `Main` thread and forks the new state's
--- `Main` here; this host has no threads (`ForkThread`/`WaitFor` live in the
--- FAF sandbox), so `Main` is ignored.
+-- present. The old Main may be the caller, so destroy it last.
 -- `moho` engine-method tables (`C-228`/`C-388`): retail's `ScriptTask.lua:58`
 -- runs `Class(moho.ScriptTask_Methods)` — `moho` is an engine global, so the
 -- host seeds a stub table carrying an (empty) metatable that marks it an
@@ -88,15 +87,22 @@ function ChangeState(obj, newstate)
     if already ~= nil and already.__index == newstate then return end
     local onExit = obj.OnExitState
     if onExit then onExit(obj) end
+    local oldMain = obj.__mainthread
+    obj.__mainthread = nil
     setmetatable(obj, { __index = newstate })
     local onEnter = obj.OnEnterState
     if onEnter then onEnter(obj) end
+    -- OnEnterState may itself have switched states and started Main.
+    if obj.Main and not obj.__mainthread then
+        obj.__mainthread = ForkThread(obj.Main, obj)
+    end
+    if oldMain then oldMain:Destroy() end
 end
 
-
-
-
 local modules = {}
+function __rm_bindUnitBase(unit)
+    modules['/lua/sim/unit.lua'] = { Unit = unit }
+end
 local function importModule(path)
     path = string.lower(path)
     if path:sub(1,1) ~= '/' then path = '/lua/' .. path end
@@ -166,6 +172,149 @@ function __rm_construct(klass, commandData)
          tick = klass.TaskTick, destroy = klass.OnDestroy})
     return self
 end
+
+-- C-305/308/309: FIFO rings let a fork, kill or signal splice a thread
+-- during dispatch without moving any other thread or revisiting old slots.
+local ticksPerSecond, threadError = ...
+local tick, current = 0, nil
+local threads, owners, events = {}, {}, {}
+local function ring()
+    local head = {}
+    head.next, head.prev = head, head
+    return head
+end
+local active, later = ring(), ring()
+
+local function append(head, task)
+    task.prev, task.next = head.prev, head
+    head.prev.next, head.prev = task, task
+end
+
+local function unlink(task)
+    if not task.prev then return end
+    task.prev.next, task.next.prev = task.next, task.prev
+    task.prev, task.next = nil, nil
+    if task.event ~= nil then
+        local head = events[task.event]
+        if head.next == head then events[task.event] = nil end
+        task.event = nil
+    end
+end
+
+local function retire(task)
+    unlink(task)
+    threads[task.handle] = nil
+    if task.owner then
+        local owned = owners[task.owner]
+        owned[task] = nil
+        if not next(owned) then owners[task.owner] = nil end
+    end
+end
+
+function KillThread(handle)
+    local task = threads[handle]
+    if not task then return end
+    retire(task)
+    if task == current then coroutine.yield() end
+end
+
+local handleMeta = { __index = { Destroy = KillThread } }
+function ForkThread(fn, ...)
+    local owner = ...
+    if type(owner) ~= 'table' then owner = current and current.owner end
+    local handle = setmetatable({}, handleMeta)
+    local task = { handle = handle, co = coroutine.create(fn), owner = owner,
+                   wake = tick, args = table.pack(...) }
+    threads[handle] = task
+    if owner then
+        owners[owner] = owners[owner] or {}
+        owners[owner][task] = true
+    end
+    append(active, task)
+    return handle
+end
+
+local function killOwned(owner)
+    local owned = owners[owner]
+    if not owned then return end
+    for task in pairs(owned) do retire(task) end
+end
+
+function CurrentThread() return current and current.handle end
+function GetGameTick() return tick end
+function GetGameTimeSeconds() return tick / ticksPerSecond end
+function SecondsPerTick() return 1 / ticksPerSecond end
+function WaitTicks(n)
+    assert(type(n) == 'number' and n < math.huge and n > -math.huge, 'invalid tick count')
+    coroutine.yield(n)
+end
+function WaitSeconds(seconds) WaitTicks(seconds * ticksPerSecond) end
+local suspend = {}
+function SuspendCurrentThread() coroutine.yield(suspend) end
+function WaitFor(event)
+    assert(event ~= nil and event == event, 'WaitFor requires an event')
+    coroutine.yield(suspend, event)
+end
+
+function ResumeThread(handle)
+    local task = threads[handle]
+    if not task or task == current then return end
+    -- A second signal must not move an already runnable thread to the tail.
+    if task.prev and task.event == nil and task.wake <= tick then return end
+    unlink(task)
+    task.wake = tick
+    append(active, task)
+end
+
+function EventSignal(event)
+    local head = events[event]
+    if not head then return end
+    while head.next ~= head do ResumeThread(head.next.handle) end
+end
+
+local function dispatch(task)
+    local args = task.args
+    task.args = nil
+    current = task
+    local ok, status, event
+    if args then
+        ok, status, event = coroutine.resume(task.co, table.unpack(args, 1, args.n))
+    else
+        ok, status, event = coroutine.resume(task.co)
+    end
+    current = nil
+    if not threads[task.handle] then return end
+    if not ok then
+        threadError(status)
+        retire(task)
+    elseif coroutine.status(task.co) == 'dead' or status == nil then
+        retire(task)
+    elseif status == suspend then
+        if event ~= nil then
+            events[event] = events[event] or ring()
+            task.event = event
+            append(events[event], task)
+        end
+    elseif type(status) == 'number' then
+        -- C-307: the decrement-first counter makes 1 and 2 both wake next beat.
+        task.wake = tick + math.max(1, math.floor(status) - 1)
+        append(later, task)
+    else
+        threadError('invalid coroutine yield')
+        retire(task)
+    end
+end
+
+local function pump(now)
+    tick = now
+    while active.next ~= active do
+        local task = active.next
+        unlink(task)
+        if task.wake > tick then append(later, task) else dispatch(task) end
+    end
+    active, later = later, active
+end
+return pump, killOwned
 )lua";
 
 constexpr const char* kHostTable = "rm_script_host";
@@ -275,14 +424,6 @@ struct TaskNative {
     lua_pushvalue(lua, 2);
     lua_setfield(lua, 1, "WorkProgress");
     return 0;
-}
-[[nodiscard]] int taskSecondsPerTickFn(lua_State* lua) {
-    // Called as `SecondsPerTick()` in shipped code (`EnhanceTask.lua:58`).
-    // One beat is 1/10 s at the 10 Hz `kDefaultTicksPerSecond`
-    // (`core/sim/TickRate.hpp`) — the same clock the `C-305` `n-1` quirk is
-    // measured against.
-    lua_pushnumber(lua, 0.1);
-    return 1;
 }
 [[nodiscard]] int taskAbortRecordFn(lua_State* lua) {
     // `EnhanceTask.lua` `Stopping` beat: `unit:GetNavigator():AbortMove()`
@@ -427,6 +568,16 @@ struct ScriptHost::Impl {
     const rm::vfs::Vfs& content;
     std::unique_ptr<lua_State, decltype(&lua_close)> state;
     std::vector<std::string> errors;
+    int pumpRef = LUA_NOREF;
+    int killRef = LUA_NOREF;
+
+    static int threadError(lua_State* lua) {
+        auto* host = static_cast<Impl*>(lua_touserdata(lua, lua_upvalueindex(1)));
+        const char* message = lua_tostring(lua, 1);
+        host->errors.emplace_back(std::string{"thread error: "}
+                                  + (message ? message : luaL_typename(lua, 1)));
+        return 0;
+    }
 
     explicit Impl(const rm::vfs::Vfs& c)
         : content(c), state(luaL_newstate(), lua_close) {
@@ -436,16 +587,28 @@ struct ScriptHost::Impl {
         luaL_requiref(lua, LUA_TABLIBNAME, luaopen_table, 1); lua_pop(lua, 1);
         luaL_requiref(lua, LUA_STRLIBNAME, luaopen_string, 1); lua_pop(lua, 1);
         luaL_requiref(lua, LUA_MATHLIBNAME, luaopen_math, 1); lua_pop(lua, 1);
+        luaL_requiref(lua, LUA_COLIBNAME, luaopen_coroutine, 1); lua_pop(lua, 1);
         for (const auto* name : {"dofile", "loadfile", "collectgarbage"}) {
             lua_pushnil(lua); lua_setglobal(lua, name);
         }
         lua_pushlightuserdata(lua, const_cast<rm::vfs::Vfs*>(&content));
         lua_pushcclosure(lua, concatSource, 1);
         lua_setglobal(lua, "__rm_read");
-        if (luaL_dostring(lua, kBootstrap) != LUA_OK) {
+        if (luaL_loadstring(lua, kBootstrap) != LUA_OK) {
             errors.emplace_back(toString(lua, -1));
             lua_pop(lua, 1);
+            return;
         }
+        lua_pushinteger(lua, rm::sim::kDefaultTicksPerSecond);
+        lua_pushlightuserdata(lua, this);
+        lua_pushcclosure(lua, threadError, 1);
+        if (lua_pcall(lua, 2, 2, 0) != LUA_OK) {
+            errors.emplace_back(toString(lua, -1));
+            lua_pop(lua, 1);
+            return;
+        }
+        killRef = luaL_ref(lua, LUA_REGISTRYINDEX);
+        pumpRef = luaL_ref(lua, LUA_REGISTRYINDEX);
         lua_newtable(lua);
         // `tasks[name] = {source = "...", modulePath = "..."}` -- populated by `registerTask`.
         // `instances[key] = ref` -- cached registry references so repeated dispatches
@@ -463,6 +626,27 @@ ScriptHost::ScriptHost(const rm::vfs::Vfs& content)
 }
 
 ScriptHost::~ScriptHost() = default;
+
+void ScriptHost::pump(std::uint64_t tick) {
+    if (impl_->pumpRef == LUA_NOREF) return;
+    lua_rawgeti(lua_, LUA_REGISTRYINDEX, impl_->pumpRef);
+    lua_pushinteger(lua_, static_cast<lua_Integer>(tick));
+    if (lua_pcall(lua_, 1, 0, 0) != LUA_OK) {
+        impl_->errors.emplace_back("scheduler error: " + toString(lua_, -1));
+        lua_pop(lua_, 1);
+    }
+}
+
+void ScriptHost::killThreads(int ownerIndex) {
+    if (impl_->killRef == LUA_NOREF) return;
+    ownerIndex = lua_absindex(lua_, ownerIndex);
+    lua_rawgeti(lua_, LUA_REGISTRYINDEX, impl_->killRef);
+    lua_pushvalue(lua_, ownerIndex);
+    if (lua_pcall(lua_, 1, 0, 0) != LUA_OK) {
+        impl_->errors.emplace_back("thread teardown error: " + toString(lua_, -1));
+        lua_pop(lua_, 1);
+    }
+}
 
 void ScriptHost::registerTask(std::string_view taskName, ScriptTaskRegistration reg) {
     lua_State* lua = lua_;
@@ -782,8 +966,6 @@ ScriptHost::Instance ScriptHost::ensureInstance(rm::sim::UnitId unit,
     lua_setfield(lua, -2, "LUnitMove");
     lua_pushcfunction(lua, &taskNoopFn);
     lua_setfield(lua, -2, "LUnitMoveNear");
-    lua_pushcfunction(lua, &taskSecondsPerTickFn);
-    lua_setglobal(lua, "SecondsPerTick");
     // Use the bootstrap's `__rm_construct` to call the class as a constructor (which fires
     // OnPreCreate + OnCreate) and rebind the four lifecycle hooks on the returned instance.
     lua_getglobal(lua, "__rm_construct");
@@ -1015,7 +1197,7 @@ void ScriptHost::onDestroy(rm::sim::UnitId unit, std::string_view task,
                 }
             }
             if (lua_isfunction(lua, -1)) {
-                lua_insert(lua, -2);
+                lua_pushvalue(lua, -2);  // keep the instance below OnDestroy(self) for teardown
                 bindTaskNatives(unit, std::string{task}, &state);
                 if (lua_pcall(lua, 1, 0, 0) != LUA_OK) {
                     impl_->errors.emplace_back("OnDestroy error: " + toString(lua, -1));
@@ -1025,9 +1207,9 @@ void ScriptHost::onDestroy(rm::sim::UnitId unit, std::string_view task,
             } else {
                 lua_pop(lua, 1);
             }
-        } else {
-            lua_pop(lua, 1);
+            killThreads(-1);
         }
+        lua_pop(lua, 1);
         luaL_unref(lua, LUA_REGISTRYINDEX, static_cast<int>(instance.self));
     }
 

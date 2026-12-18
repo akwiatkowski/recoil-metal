@@ -19,9 +19,7 @@
 // instantiated class tables all live inside one `lua_State`. Two hosts = two VMs; the
 //registry in one VM does not bleed into the other.
 //
-// NOT FOR THE LIVE APP YET. The FAF-AI path has its own `lua_State` inside `FafAi`, and
-// hosting a real `<TaskName>.lua` from the retail corpus against this port is a future
-// pass — the deliverable C-228 names is the seam, not the shipping integration.
+// Gameplay coroutines share this VM's class tables and imports, not the FAF AI sandbox.
 
 #include "core/sim/ScriptTask.hpp"
 #include "core/vfs/Vfs.hpp"
@@ -70,6 +68,15 @@ public:
     ScriptHost(const ScriptHost&) = delete;
     ScriptHost& operator=(const ScriptHost&) = delete;
 
+    /// Borrowed for installing gameplay bindings and dispatching their callbacks.
+    [[nodiscard]] lua_State* lua() const noexcept { return lua_; }
+
+    /// Run one 10 Hz simulation beat, including threads forked or signalled mid-pass.
+    void pump(std::uint64_t tick);
+
+    /// Cancel threads forked with the given Lua table as owner. Preserves the VM stack.
+    void killThreads(int ownerIndex);
+
     /// Registers a task by `taskName` → `reg`. The task is dispatched the same way it would
     /// be in retail: a class table `TypeClass` declared by the source, instantiated once per
     /// dispatch, fed the four hook calls.
@@ -103,9 +110,7 @@ public:
     [[nodiscard]] double taskGlobalNumber(const char* name) const;
 
 
-    /// Modules loaded but whose instantiation errored. Empty until `registerTask` or a
-    /// first-time dispatch fails; exposed for the test fixture to assert exactly-once
-    /// behaviour and the absence of errors.
+    /// Module, lifecycle and coroutine failures, in dispatch order.
     [[nodiscard]] const std::vector<std::string>& errors() const noexcept;
 
     // --- The ScriptTaskHost lifecycle (`C-228`, `C-318`) -----------------
