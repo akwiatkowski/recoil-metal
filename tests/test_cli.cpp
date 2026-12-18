@@ -137,7 +137,7 @@ TEST_CASE("window size is logical, bounded by the supported HUD floor, and fulls
 TEST_CASE("build preview acceptance opts into native events and requires a capture path") {
     Args preview{{"--build-preview-acceptance", "preview.png", "--backing", "2"}};
     const auto options = rm::app::parseWindow(preview.argc(), preview.argv());
-    CHECK(options.buildPreviewAcceptance);
+    CHECK(options.workflow == WindowOptions::Workflow::Preview);
     CHECK(options.inputAcceptancePath == "preview.png");
     CHECK(options.simulatedBacking == 2.0f);
     Args missing{{"--build-preview-acceptance"}};

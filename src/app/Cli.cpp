@@ -150,15 +150,17 @@ WindowOptions parseWindow(int argc, const char* argv[]) {
     WindowOptions options;
     options.fullscreen = hasFlag(argc, argv, "--fullscreen");
     for (int i = 1; i < argc; ++i) {
-        if (std::string_view{argv[i]} == "--input-acceptance"
-            || std::string_view{argv[i]} == "--build-preview-acceptance") {
-            options.buildPreviewAcceptance = std::string_view{argv[i]} == "--build-preview-acceptance";
-            if (i + 1 >= argc || std::string_view{argv[i + 1]}.starts_with("--")) {
-                throw std::invalid_argument{std::string{argv[i]} + " requires an output PNG path"};
-            }
-            options.inputAcceptancePath = argv[++i];
-            options.simulatedBacking = parseShot(argc, argv).backing;
+        const std::string_view flag{argv[i]};
+        using Workflow = WindowOptions::Workflow;
+        if (flag == "--input-acceptance") options.workflow = Workflow::Products;
+        else if (flag == "--build-preview-acceptance") options.workflow = Workflow::Preview;
+        else if (flag == "--opening-acceptance") options.workflow = Workflow::Opening;
+        else continue;
+        if (i + 1 >= argc || std::string_view{argv[i + 1]}.starts_with("--")) {
+            throw std::invalid_argument{std::string{argv[i]} + " requires an output PNG path"};
         }
+        options.inputAcceptancePath = argv[++i];
+        options.simulatedBacking = parseShot(argc, argv).backing;
     }
     for (int i = 1; i + 2 < argc; ++i) {
         if (std::string_view{argv[i]} != "--window") continue;

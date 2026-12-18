@@ -209,6 +209,12 @@ test: build
 test-sanity: build
 	mise exec -- ctest --test-dir $(BUILD) --output-on-failure -L sanity
 
+# M1 responder-driven workflows start without an injected factory.
+.PHONY: test-opening-ui
+test-opening-ui: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --backing 1 --mute --opening-acceptance $(BUILD)/opening.png
+
 .PHONY: test-upgrade-ui
 .PHONY: test-build-preview
 test-build-preview: build check-fa

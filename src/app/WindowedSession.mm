@@ -3296,7 +3296,17 @@ int runWindowed(const Session& session) {
         // This driver lives at the application boundary because the assertion is specifically
         // that AppKit selection and the DRAWN widgets reach the match. Calling issueBuild here
         // would bypass exactly the integration this acceptance run must exercise.
-        int inputStage = session.window.buildPreviewAcceptance ? 100 : -1;
+        using Workflow = WindowOptions::Workflow;
+        // Each native scenario owns a separate range of input stages.
+        int inputStage = -1;
+        switch (session.window.workflow) {
+        case Workflow::Products: break;
+        case Workflow::Preview: inputStage = 100; break;
+        case Workflow::Opening: inputStage = 150; break;
+        }
+        rm::sim::Resources openingBank{};
+        rm::sim::Mag openingIncome{};
+        std::array<float, 2> openingSite{};
         std::array<float, 2> previewFrom{}, previewTo{}, previewEndPixel{};
         std::vector<std::array<float, 2>> expectedPreviewSites;
         std::size_t packedPreviewCount = 0, previewLogStart = 0;
@@ -3488,6 +3498,15 @@ int runWindowed(const Session& session) {
                     inputCheck(accepted == 1, "native input did not dispatch exactly one accepted command");
                     expectedInputCommand.reset();
                 }
+                const auto finishWorkflow = [&](const char* label) {
+                    inputCheck(writePng(session.window.inputAcceptancePath, window.capture()),
+                               "workflow capture failed");
+                    std::printf("input acceptance: %s PASS at tick %d\n", label, matchTicks);
+                    acceptanceResult = 0;
+                    [timer invalidate];
+                    window.stop();
+                };
+#include "app/OpeningAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;

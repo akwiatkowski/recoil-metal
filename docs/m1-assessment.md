@@ -29,6 +29,13 @@ Local artifacts under `build/m1.9ieLKB/` (not tracked). C: `cases.xml`, 524 entr
 | 19 | PASS | V army 0 commander lost at 593.9 s; team 1 won at 608.8 s. Banner agrees. |
 | 20 | UNKNOWN | No player exited after verdict and started a second game. |
 
+## Wave 1 retests (not a three-run certification)
+
+- W3: `test-opening-ui` adds direct evidence for 06 and 08. Occupied marker
+  refused; ACU placed a second extractor and land factory. Foundation IDs 1
+  and 2; increased mass income and the selected factory tray verified. The
+  Standard 1× workflow passed at tick 454 without an injected factory.
+
 ## Harness failures, separate from gameplay
 
 Both stock HUD make targets stopped at `tools/capture_hud_scenarios.sh:33` because `rg` was absent from the child shell. The reported “Unexpected HUD state” was misleading. For diagnosis only, ran the unchanged script in Bash with `rg() { grep -E "$@"; }; export -f rg` (only `-q` ERE checks), `FA_INSTALL="$RM_FA_ROOT"`, `CAPTURE_BINARY=./build/p0-release/recoil-metal`, `CAPTURE_SCENARIOS=upgrade`, `guard` and `all` separately, each with its own `$out/<scenario>` directory. This does not turn the original targets green.

@@ -12,6 +12,8 @@ mise exec -- "$b/rm_tests" -# '[#test_cli],[#test_army],[#test_minimap],[#test_o
 # N: one focused native run, not the full layout or faction matrix.
 mise exec -- python3 tools/input_acceptance.py --binary "$b/recoil-metal" --map "$map" \
   --gamedata "$RM_FA_ROOT/gamedata" --output "$out/native" --profiles standard --backings 1 --factories UEB0101
+# O: ACU opening without a supplied factory.
+mise exec -- make test-opening-ui BUILD="$b"
 # P, U, G, V respectively. Save each result separately; HUD checks use grep -E.
 for t in test-build-preview test-upgrade-ui test-guard-ui verify; do
   mise exec -- make "$t" BUILD="$b" GOLDEN_SHOT="$out/verdict.png" >"$out/$t.log" 2>&1
@@ -33,9 +35,9 @@ C names below abbreviate `tests/test_NAME.cpp`. N = native log; P = preview; U/G
 | 03 | N `UEL0001` Move | Spawned player, not injected factory |
 | 04 | N per-product lines; G; C command_queue | Guard target and cancellation, not combat |
 | 05 | C orbit_camera, minimap | Geometry only; inspect WindowedSession.mm gestures |
-| 06 | N AUTO MEX; C unit_scenarios | Automatic expansion bypasses manual placement |
+| 06 | O `--opening-acceptance`; N AUTO MEX | O checks refusal without spending, second marker, foundation and increased mass income |
 | 07 | N `UEL0105 placed and completed UEB1101` | Completion, not just intake |
-| 08 | P; R `factory-t2 405 UEB0201`; V factory completion | Array preview and scripted orders cannot prove native ACU placement |
+| 08 | O `--opening-acceptance` | Verify valid ghost, matching accepted order and foundation, selection and engineer tray |
 | 09 | N `UEL0105`, `UEL0201` | Supplied factory only |
 | 10 | N production pagination; C unit_scenarios, command_queue | Cancellation is not reorder |
 | 11 | N T2 upgrade; U; C unit_scenarios; R `extractor-upgrade 410 UEB1202` | Check replacement and income, not only progress |
