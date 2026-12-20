@@ -124,6 +124,11 @@ destruction without kill credit and replacement generations. `[script-scheduler]
 checks FIFO waits, events, cancellation and state changes. This is not a
 general Unit.lua host or a serializer for suspended Lua threads.
 
+`[aircraft-stealth]` adds URA0303 and URA0304: the shipped Cybran
+`OnStopBeingBuilt` hooks start stealth and its upkeep disabled. The native
+toggle then controls visibility and maintenance; restoration must not
+overwrite a player's setting. Weapon behavior stays native.
+
 ### Remaining work by outcome
 
 Each row names the next comparison, not a request to rebuild the subsystem.

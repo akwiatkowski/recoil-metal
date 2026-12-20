@@ -148,6 +148,7 @@ help:
 	@echo
 	@echo '  bench-fa        offscreen benchmark on the Supreme Commander map'
 	@echo '  bench-battle    measure shielded combat, GPU frame time and CPU unit gathering'
+	@echo '  bench-4v4       live eight-army battle, 1920 tanks, display-paced timings'
 	@echo '  bench           offscreen benchmark on the Recoil map'
 	@echo '  bench-gl        the Recoil OpenGL baseline, for comparison'
 	@echo
@@ -221,6 +222,12 @@ test-queue-ui: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
 	  --window 1600 900 --ui-scale 1 --backing 1 --mute --play 45 \
 	  --replay-commands tests/fixtures/hud-production.commands --queue-acceptance $(BUILD)/queue.png
+
+.PHONY: test-orders-ui
+test-orders-ui: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 2 --factions uef,aeon \
+	  --window 1600 900 --ui-scale 1 --backing 1 --mute --play 45 \
+	  --replay-commands tests/fixtures/hud-production.commands --orders-acceptance $(BUILD)/orders.png
 
 .PHONY: test-engineering-ui
 test-engineering-ui: build check-fa
@@ -694,6 +701,15 @@ bench-battle: check-fa
 	  --trial UEL0401 --trial-count 16 --trial-foes 16 --trial-gap 150 \
 	  --play 0.6 --look 4120 4080 460 --bench-offscreen 96 "$(BUILD)/battle.csv" \
 	  --bench-size 960 540 --bench-gather
+
+# Live 4v4 with the HUD and real simulation; not the offscreen static upload.
+.PHONY: bench-4v4
+# Keep the sampled interval within the initial high-population battle.
+bench-4v4: FRAMES = 240
+bench-4v4: build check-fa
+	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --skirmish --armies 8 --alliances 2 \
+	  --observer --factions aeon --stress-4v4 --look 4096 4096 950 --mute \
+	  --window 1600 900 --bench $(FRAMES) "$(BUILD)/4v4.csv"
 
 bench-fa: build check-fa
 	$(BIN) "$(FA_MAP)" $(FA_FLAGS) --bench-offscreen $(FRAMES) docs/bench-fa.csv

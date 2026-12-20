@@ -9,6 +9,7 @@
 #include "platform/Audio.hpp"
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 
 #include "core/sim/Adjacency.hpp"
 #include "core/sim/Replay.hpp"
@@ -45,6 +46,8 @@
 @interface RMBenchWatcher : NSObject
 @property(nonatomic, assign) rm::Window* window;
 @property(nonatomic, assign) NSUInteger targetFrames;
+@property(nonatomic, assign) const std::size_t* minimumLive;
+@property(nonatomic, assign) const int* ticks;
 @property(nonatomic, copy) NSString* csvPath;
 @end
 
@@ -60,6 +63,7 @@
     const rm::ui::UiViewport viewport = self.window->uiViewport();
     const rm::ui::Extent extent = viewport.logicalExtent;
     std::printf("%s\n", recorder.summaryLine("recoil-metal").c_str());
+    std::printf("  simulation: tick=%d minimum live units=%zu\n", *self.ticks, *self.minimumLive);
     std::printf("  measured viewport: %.0f x %.0f points at %.2fx backing\n",
                 static_cast<double>(extent.width), static_cast<double>(extent.height),
                 static_cast<double>(viewport.backingScale));
@@ -213,6 +217,9 @@ int runWindowed(const Session& session) {
         if (focus > 0.0f) {
             focusOnFirstUnit(window, units, focus);
         }
+        if (bench.enabled && look.enabled) {
+            window.focusOn({look.x, map->field.heightAtWorld(look.x, look.z), look.z}, look.radiusElmos);
+        }
 
         // The planar reflection is half the frame for something Fresnel largely
         // hides at this camera angle, so it is a setting rather than a fact.
@@ -255,11 +262,9 @@ int runWindowed(const Session& session) {
         std::vector<rm::SelectionEntry> selectionScratch;
         rm::sim::TickClock clock;
 
-        // CONTROL GROUPS: ten saved selections. Ctrl+digit files the current selection under
-        // that digit; a bare digit recalls it, pruned of the dead at recall rather than
-        // eagerly — a group is a note about intent, and the note outliving some of its units
-        // is normal. An empty recall is a no-op rather than a deselect: fat-fingering '4'
         std::array<std::vector<rm::sim::UnitId>, 10> controlGroups;
+        char groupNotice[64]{};
+        float groupNoticeSeconds = 0;
         // `C-336`'s double-tap zoom (`selection.lua`): the last recalled digit
         // and its `GetSystemTimeSeconds`, in seconds — the second recall of the
         // same digit within 1.0 s moves the camera to the recalled group.
@@ -309,7 +314,7 @@ int runWindowed(const Session& session) {
                       restYaw, &runnerForKeys, &armedOption, &arrayDragging,
                       &cancelledLeftGesture, &arrayDragAnchor, &alertCursor,
                       &tracking, &map, &econOpen, &econFocus, &econView, &overlays,
-                      &econSliderHeld](rm::KeyEvent event) {
+                      &econSliderHeld, &groupNotice, &groupNoticeSeconds](rm::KeyEvent event) {
             if (event.phase == rm::KeyPhase::Release) {
                 if (event.key == rm::Key::Space) {
                     // A held-space glance never costs the player their overhead bearings.
@@ -321,7 +326,7 @@ int runWindowed(const Session& session) {
             }
 
             if (const auto overlay = rm::ui::overlayForKey(event.key, event.modifiers.control);
-                overlay && !event.repeat) {
+                overlay && !event.repeat && !event.modifiers.command && !event.modifiers.option) {
                 // Retail's overlay hotkeys (`defaultKeyMap.lua` Ctrl-W/E/R): checked
                 // before every plain-key branch so Ctrl-E reaches the team-color
                 // toggle instead of the economy window. Presentation-only.
@@ -655,51 +660,60 @@ int runWindowed(const Session& session) {
                     }
                 }
             } else if (const std::optional<std::size_t> digit = rm::digitForKey(event.key)) {
+                const auto mods = event.modifiers;
+                if (event.repeat || mods.command || (mods.option && !mods.control)) return;
                 auto& group = controlGroups[*digit];
-                if (event.modifiers.control) {
-                    group = selected;
-                    std::printf("group %zu: %zu unit(s) set\n", *digit, group.size());
-                } else {
-                    std::erase_if(group, [&units](rm::sim::UnitId id) {
-                        return !units.store.alive(id);
-                    });
-                    // `C-336`'s `ApplySelectionSet` filter: the recall drops
-                    // immobile factories when anything else is in the group —
-                    // `ALLUNITS - (FACTORY - MOBILE)` — and falls back to them
-                    // only when they are all the group holds.
-                    const auto immobileFactory = [&units](rm::sim::UnitId id) {
-                        const rm::unitdef::UnitDef* def =
-                            units.catalog.def(units.store.typeAt(id.index));
-                        return def != nullptr && def->hasCategory("FACTORY")
-                               && !def->isMobile();
-                    };
-                    const std::vector<rm::sim::UnitId> recalled =
-                        rm::applySelectionSet<rm::sim::UnitId>(group, immobileFactory);
-                    if (!recalled.empty()) {
-                        selected = recalled;
-                        // `C-336`'s double-tap: the same digit twice within 1.0 s
-                        // (`selection.lua`'s `GetSystemTimeSeconds` diff) zooms to
-                        // the group's centroid — `UIZoomTo`. Wall clock here is
-                        // the UI's `GetSystemTimeSeconds`, not sim ticks.
-                        const double now = std::chrono::duration<double>(
-                            std::chrono::steady_clock::now().time_since_epoch()).count();
-                        if (rm::controlGroupZoom(groupTap, *digit, now)) {
-                            float cx = 0.0f, cz = 0.0f;
-                            for (const rm::sim::UnitId id : recalled) {
-                                const rm::sim::Transform& at =
-                                    units.store.transforms()[id.index];
-                                cx += rm::sim::fxToFloat(at.x);
-                                cz += rm::sim::fxToFloat(at.z);
-                            }
-                            cx /= static_cast<float>(recalled.size());
-                            cz /= static_cast<float>(recalled.size());
-                            tracking.clear();
-                            window.camera().target = simd_make_float3(
-                                cx, map->field.heightAtWorld(cx, cz), cz);
-                            std::printf("group %zu: zoomed to %zu unit(s)\n",
-                                        *digit, recalled.size());
-                        }
+                const auto unavailable = [&units](rm::sim::UnitId id) {
+                    return !units.store.alive(id) || (units.playerArmy != rm::sim::kNoArmy
+                        && units.armyOf(id.index) != units.playerArmy);
+                };
+                std::erase_if(group, unavailable);
+                std::erase_if(selected, unavailable);
+                if (mods.control || mods.shift || group.empty()) groupTap = {};
+                groupNoticeSeconds = 2.0f;
+                if (mods.control) {
+                    if (mods.option) {
+                        std::erase_if(group, [&](rm::sim::UnitId id) {
+                            return std::ranges::find(selected, id) != selected.end();
+                        });
+                    } else if (mods.shift) {
+                        group = rm::applyBand<rm::sim::UnitId>(group, selected, true);
+                    } else {
+                        group = selected;
                     }
+                    std::snprintf(groupNotice, sizeof groupNotice, "GROUP %zu   %zu saved",
+                                  *digit, group.size());
+                    return;
+                }
+
+                // Mixed groups recall non-factories first, without losing the factories
+                // from the saved set. Removing the last mobile makes them recallable.
+                auto recalled = rm::applySelectionSet<rm::sim::UnitId>(group, [&units](auto id) {
+                    const auto* def = units.catalog.def(units.store.typeAt(id.index));
+                    return def && def->hasCategory("FACTORY") && !def->isMobile();
+                });
+                std::snprintf(groupNotice, sizeof groupNotice, "GROUP %zu   %zu recalled",
+                              *digit, recalled.size());
+                if (recalled.empty()) return;
+                if (mods.shift) {
+                    selected = rm::applyBand<rm::sim::UnitId>(selected, recalled, true);
+                    return;
+                }
+                selected = std::move(recalled);
+                const double now = std::chrono::duration<double>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (rm::controlGroupZoom(groupTap, *digit, now)) {
+                    float cx = 0.0f, cz = 0.0f;
+                    for (const auto id : selected) {
+                        const auto& at = units.store.transforms()[id.index];
+                        cx += rm::sim::fxToFloat(at.x);
+                        cz += rm::sim::fxToFloat(at.z);
+                    }
+                    cx /= static_cast<float>(selected.size());
+                    cz /= static_cast<float>(selected.size());
+                    tracking.clear();
+                    window.camera().target = simd_make_float3(
+                        cx, map->field.heightAtWorld(cx, cz), cz);
                 }
             }
         });
@@ -2141,6 +2155,7 @@ int runWindowed(const Session& session) {
         // allocation — the same reason the dust emitters are.
         std::vector<rm::Particle> iconScratch;
         rm::ui::Geometry hudScratch;
+        std::vector<rm::ui::Rect> orderLabels;
 
         // The minimap's per-frame scratch, kept out here so a frame allocates nothing.
         std::vector<rm::ui::MinimapPip> minimapPips;
@@ -2187,6 +2202,8 @@ int runWindowed(const Session& session) {
             int firstHit = -1;
             int killed = -1;
         } attackProbe;
+        std::size_t minimumLive = units.store.liveCount();
+        double tickTotalMs = 0, tickMaxMs = 0;
         std::size_t acceptanceFrames = 0;
         bool acceptanceFastForward = false;
         int acceptanceResult = inputAcceptance ? 1 : 0;
@@ -2283,6 +2300,8 @@ int runWindowed(const Session& session) {
             // was not. Both callers now go through `advanceMatch`, which is what makes
             // "the same game" checkable rather than remembered.
             for (int i = 0; i < ticks; ++i) {
+                using Clock = std::chrono::steady_clock;
+                const auto tickStart = bench.enabled ? Clock::now() : Clock::time_point{};
                 const rm::sim::TickReport report =
                     advanceMatch(runner, matchTicks, static_cast<float>(matchTicks)
                                                          * gAppTickRate.secondsPerTick());
@@ -2295,7 +2314,24 @@ int runWindowed(const Session& session) {
                     }
                 }
                 followUpgradeSelection(units, selected);
+                for (auto& group : controlGroups) {
+                    if (!group.empty()) followUpgradeSelection(units, group);
+                }
                 ++matchTicks;
+                if (bench.enabled) {
+                    minimumLive = std::min(minimumLive, units.store.liveCount());
+                    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - tickStart).count();
+                    tickTotalMs += ms;
+                    tickMaxMs = std::max(tickMaxMs, ms);
+                    if (matchTicks % static_cast<int>(gAppTickRate.ticksPerSecond()) == 0) {
+                        std::printf("benchmark: tick=%d live=%zu minimum=%zu shots=%zu frames=%zu "
+                                    "sim-total-ms=%.2f sim-max-ms=%.2f\n",
+                                    matchTicks, units.store.liveCount(), minimumLive,
+                                    static_cast<std::size_t>(runner.shotsFired), window.recordedFrames(),
+                                    tickTotalMs, tickMaxMs);
+                        tickTotalMs = tickMaxMs = 0;
+                    }
+                }
 
                 // The tick's combat, as particles — read HERE because an event is a
                 // per-tick notification (Events.hpp): the next advanceMatch clears the
@@ -3067,8 +3103,9 @@ int runWindowed(const Session& session) {
             decalVertices.clear();
             appendVisibleWreckDecals(decalVertices, units);
             appendResourceDeposits(decalVertices, units, map->field);
-            // One unit's order queue as ground decals, shared by the selection pass
-            // and the shift-held army pass below — one hand so the two cannot drift.
+            const bool showOrders = overlays.orders || window.shiftHeldNow();
+            const bool showArmy = showOrders && units.playerArmy != rm::sim::kNoArmy;
+            orderLabels.clear();
             // Dead selections draw nothing rather than being pruned here: a frame is not
             // where a selection changes, and a ring under a wreck is the bug this avoids.
             for (const rm::sim::UnitId sel : selected) {
@@ -3108,47 +3145,47 @@ int runWindowed(const Session& session) {
                 appendIntelRings(decalVertices, map->field, units, sel.index);
                 appendRallyLine(decalVertices, map->field, units, sel.index);
 
-                // THE ORDER QUEUE, drawn in the world for a selected unit: a line from the
-                // unit through every queued destination, a diamond at each node — each
-                // segment in its order family's hue, so a patrol loop, a queued attack and
-                // a build site read as three different intentions rather than one chain.
-                rm::app::appendOrderRoute(decalVertices, map->field, units,
-                                          sel.index, ground);
-                // SHIFT IS WHEN THE QUEUE EARNS ITS NUMBERS: the same modifier that
-                // writes the chain also asks "when", so each node wears the forecast
-                // the pure predictor priced it at — selected units too, since holding
-                // shift is how the whole army's queues come up.
-                if (window.shiftHeldNow()) {
-                    (void)rm::app::appendOrderTimes(hudScratch, units, window.camera(),
-                                                    map->field, window.labelFont(),
-                                                    viewport, sel.index);
+                if (!showArmy) {
+                    appendOrderRoute(decalVertices, map->field, units, sel.index, ground);
+                    if (showOrders) {
+                        (void)appendOrderTimes(hudScratch, units, window.camera(), map->field,
+                                               window.labelFont(), viewport, sel.index, &orderLabels);
+                    }
                 }
             }
-            // SHIFT HOLDS EVERY QUEUE UP, not just the selection's. Queuing is aimed at
-            // the whole army — a shift-click appends to any unit's orders — so the
-            // modifier that writes queues also reads them. Selection keeps its rings;
-            // everyone else lends only their queue, drawn by the same hand.
-            if (window.shiftHeldNow() && units.playerArmy != rm::sim::kNoArmy) {
-                const std::size_t slots = units.store.slotCount();
-                for (std::size_t slot = 0; slot < slots; ++slot) {
-                    const rm::UnitIndex at = static_cast<rm::UnitIndex>(slot);
-                    const rm::sim::UnitId id = units.store.idAt(at);
-                    if (!units.store.alive(id)
-                        || units.armyOf(at) != units.playerArmy) {
-                        continue;
-                    }
-                    if (std::find(selected.begin(), selected.end(), id) != selected.end()) {
-                        continue;  // already drawn above, with its rings
-                    }
-                    const rm::sim::Transform& mat = units.store.transforms()[at];
-                    rm::app::appendOrderRoute(decalVertices, map->field, units, at,
-                                   {rm::sim::fxToFloat(mat.x), rm::sim::fxToFloat(mat.y),
-                                    rm::sim::fxToFloat(mat.z)});
-                    (void)rm::app::appendOrderTimes(hudScratch, units, window.camera(),
-                                                    map->field, window.labelFont(),
-                                                    viewport, at);
+
+            // One pass over the player's orders, including the selection. No per-unit
+            // selection search when a large army has the overlay pinned.
+            if (showArmy) {
+                for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
+                    if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy
+                        || units.store.orders()[slot].empty()) continue;
+                    const auto& at = units.store.transforms()[slot];
+                    appendOrderRoute(decalVertices, map->field, units, slot,
+                        {rm::sim::fxToFloat(at.x), rm::sim::fxToFloat(at.y), rm::sim::fxToFloat(at.z)});
+                    (void)appendOrderTimes(hudScratch, units, window.camera(), map->field,
+                                           window.labelFont(), viewport, slot, &orderLabels);
                 }
+            }
+
+            if (groupNoticeSeconds > 0 || showOrders) {
+                const auto font = window.labelFont();
+                float y = frame.battlefield.y;
+                const auto badge = [&](std::string_view text) {
+                    const float width = rm::text::measureText(font.glyphs, text) + 2 * rm::ui::kPad;
+                    const float height = font.lineHeight + rm::ui::kUnit;
+                    rm::text::appendRect(hudScratch.chrome, font, frame.battlefield.x, y,
+                                         width, height, theme.well);
+                    rm::text::appendText(hudScratch.label, font.glyphs, text,
+                        frame.battlefield.x + rm::ui::kPad, y + height - 6, rm::ui::kInk);
+                    y += height + 2;
+                };
+                if (showOrders) badge(overlays.orders ? "Q   ORDERS PINNED" : "SHIFT   ORDERS");
+                if (groupNoticeSeconds > 0) {
+                    badge(groupNotice);
+                    groupNoticeSeconds -= elapsed;
                 }
+            }
 
             // RECLAIM PAYS WHERE THE WRECKS ARE. While a builder is selected (or the
             // reclaim order armed), every reclaimable field wears its total — the
@@ -3321,6 +3358,7 @@ int runWindowed(const Session& session) {
         case Workflow::Attack: inputStage = 400; break;
         case Workflow::Queue: inputStage = 500; break;
         case Workflow::Engineering: inputStage = 600; break;
+        case Workflow::Orders: inputStage = 700; break;
         }
         rm::sim::UnitId inputExtractor{};
         rm::sim::Mag initialMassRate{}, initialEnergyRate{};
@@ -3542,6 +3580,7 @@ int runWindowed(const Session& session) {
 #include "app/AttackAcceptance.inc"
 #include "app/QueueAcceptance.inc"
 #include "app/EngineeringAcceptance.inc"
+#include "app/OrdersAcceptance.inc"
                 if (inputStage == 100) {
                     for (rm::UnitIndex slot = 0; slot < units.store.slotCount(); ++slot) {
                         if (!units.store.slotAlive(slot) || units.armyOf(slot) != units.playerArmy) continue;
@@ -3622,7 +3661,7 @@ int runWindowed(const Session& session) {
                     inputCheck(arraySitesScratch == expectedPreviewSites, "release changed preview positions");
                     inputCheck(units.commandInput.size() == expectedPreviewSites.size(),
                                "release did not queue exactly the visible sites");
-                    window.sendEscape();
+                    window.sendKey('\x1b', kVK_Escape);
                     nextInputStage(107);
                 } else if (inputStage == 107) {
                     inputCheck(!armedOption && ghostScratch.empty(), "Escape left build previews armed");
@@ -3636,7 +3675,7 @@ int runWindowed(const Session& session) {
                     nextInputStage(109);
                 } else if (inputStage == 109) {
                     inputCheck(arrayDragging && !ghostScratch.empty(), "second row did not start");
-                    window.sendEscape();
+                    window.sendKey('\x1b', kVK_Escape);
                     nextInputStage(110);
                 } else if (inputStage == 110) {
                     inputCheck(!armedOption && !arrayDragging && ghostScratch.empty(),
@@ -4161,6 +4200,8 @@ int runWindowed(const Session& session) {
             watcher = [[RMBenchWatcher alloc] init];
             watcher.window = &window;
             watcher.targetFrames = bench.frames;
+            watcher.minimumLive = &minimumLive;
+            watcher.ticks = &matchTicks;
             watcher.csvPath = bench.csvPath.empty()
                                   ? @""
                                   : [NSString stringWithUTF8String:bench.csvPath.c_str()];

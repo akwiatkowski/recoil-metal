@@ -17,12 +17,13 @@ namespace rm::ui {
 // command sink (`C-341`/`P13`). This header owns the toggle state so the
 // session key path and the headless capture cannot derive different answers.
 
-enum class Overlay : std::uint8_t { Military, Economy, TeamColor };
+enum class Overlay : std::uint8_t { Military, Economy, TeamColor, Orders };
 
 struct OverlayState {
     bool military = false;
     bool economy = false;
     bool teamColor = false;
+    bool orders = false;
 };
 
 inline void toggleOverlay(OverlayState& state, Overlay overlay) noexcept {
@@ -30,6 +31,7 @@ inline void toggleOverlay(OverlayState& state, Overlay overlay) noexcept {
     case Overlay::Military: state.military = !state.military; break;
     case Overlay::Economy: state.economy = !state.economy; break;
     case Overlay::TeamColor: state.teamColor = !state.teamColor; break;
+    case Overlay::Orders: state.orders = !state.orders; break;
     }
 }
 
@@ -39,6 +41,7 @@ inline void toggleOverlay(OverlayState& state, Overlay overlay) noexcept {
     case Overlay::Military: return state.military;
     case Overlay::Economy: return state.economy;
     case Overlay::TeamColor: return state.teamColor;
+    case Overlay::Orders: return state.orders;
     }
 }
 
@@ -69,13 +72,11 @@ inline void toggleOverlay(OverlayState& state, Overlay overlay) noexcept {
 // Key context for retail's overlay hotkeys (`lua/lua/keymap/defaultKeyMap.lua`:
 // Ctrl-W `tog_military`, Ctrl-E `tog_defense` (unit color), Ctrl-R `tog_econ`).
 // Plain presses keep their session meanings (E opens the economy window, R
-// toggles reflections), so only the control-modified form resolves. Declared
-// here so headless tests and the session key path share one answer.
+// toggles reflections). Q pins the Shift queue preview without holding Shift.
 [[nodiscard]] inline std::optional<Overlay> overlayForKey(Key key,
                                                           bool control) noexcept {
-    if (!control) {
-        return std::nullopt;
-    }
+    if (key == Key::Q && !control) return Overlay::Orders;
+    if (!control) return std::nullopt;
     switch (key) {
     case Key::W: return Overlay::Military;
     case Key::E: return Overlay::TeamColor;

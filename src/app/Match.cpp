@@ -1759,6 +1759,8 @@ inline constexpr float kBigExplosionRadiusElmos = 6.0f;
 rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) {
     UnitScene& scene = runner.scene;
     runner.tick = static_cast<rm::TickIndex>(tickIndex);
+    // A unit's build defaults precede even its first player command.
+    runner.unitScripts.beginTick(scene, runner.content, runner.tick);
     // Deliver the previous tick's complete event stream before Lua tasks can transfer
     // a builder to another manager and before beginFrame clears the notifications.
     if (runner.replay == nullptr && !runner.scripts.empty()) {
@@ -1933,7 +1935,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
 
     dispatchPhase(rm::sim::CommandPhase::PreTick, replayPre);
     // C-142: commands precede the script stage, which runs before motion.
-    runner.unitScripts.advance(scene, runner.content, runner.tick);
+    runner.unitScripts.advance(scene.store, runner.tick);
 
     // MatchRunner owns this state, so every tick resumes the same per-army FIFO rather than
     // constructing a service whose admissions vanish at the end of the beat.
@@ -2222,6 +2224,7 @@ rm::sim::TickReport advanceMatch(MatchRunner& runner, int tickIndex, float now) 
         // distinction matters to anything that treats a built unit differently from one placed
         // at match start. Both come from the caller, because both need the model to exist.
         if (spawned) {
+            runner.unitScripts.onBuilt(scene, runner.content, *spawned);
             // Only what materialised: a completion whose spawn failed built nothing.
             runner.matrixBuilt.push_back(
                 MatrixBuilt{.type = static_cast<rm::UnitTypeIndex>(work.blueprintIndex),

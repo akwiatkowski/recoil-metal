@@ -1620,7 +1620,8 @@ rm::sim::AdjacencyPreview appendAdjacencyPreview(
 std::size_t appendOrderTimes(
     rm::ui::Geometry& out, const UnitScene& scene, const rm::OrbitCamera& camera,
     const rm::HeightField& field, const rm::text::Font& font,
-    const rm::ui::UiViewport& viewport, rm::UnitIndex slot) {
+    const rm::ui::UiViewport& viewport, rm::UnitIndex slot,
+    std::vector<rm::ui::Rect>* occupied) {
     const rm::sim::CommandQueue& queue = scene.store.orders()[slot];
     const rm::unitdef::UnitDef* def = scene.catalog.def(scene.store.typeAt(slot));
     const rm::ui::Extent extent = viewport.hudExtent();
@@ -1643,16 +1644,29 @@ std::size_t appendOrderTimes(
             extent.width, extent.height);
         if (!screen || !battlefield.contains((*screen)[0], (*screen)[1])) continue;
         const int whole = static_cast<int>(*times[i] + 0.5f);
-        char buffer[16];
-        std::snprintf(buffer, sizeof buffer, "%d:%02d", whole / 60, whole % 60);
-        // The number wears its node's hue so label and diamond read as one order;
-        // only the alpha comes up to full — the line's translucency is for the
-        // ground, not the answer.
-        const auto node = queueRouteColours(order.kind()).node;
-        const float width = rm::text::measureText(font.glyphs, buffer);
-        rm::text::appendText(out.label, font.glyphs, buffer,
-                             (*screen)[0] - width * 0.5f, (*screen)[1] - 18.0f,
-                             rm::ui::Colour{{node[0], node[1], node[2], 1.0f}});
+        char buffer[64];
+        std::snprintf(buffer, sizeof buffer, "%zu  %s  %d:%02d", i + 1,
+                      rm::sim::commandKindName(order.kind()), whole / 60, whole % 60);
+        const float width = rm::text::measureText(font.glyphs, buffer) + 12.0f;
+        const float height = font.lineHeight + 4.0f;
+        if (width > battlefield.width) continue;
+        const rm::ui::Rect plate{
+            std::clamp((*screen)[0] - width * 0.5f, battlefield.x, battlefield.right() - width),
+            (*screen)[1] - height - 12.0f, width, height};
+        if (plate.y < battlefield.y) continue;
+        if (occupied) {
+            if (std::ranges::any_of(*occupied, [&](const rm::ui::Rect& other) {
+                return plate.x < other.right() && plate.right() > other.x
+                    && plate.y < other.bottom() && plate.bottom() > other.y;
+            })) continue;
+            occupied->push_back(plate);
+        }
+        auto tint = queueRouteColours(order.kind()).node;
+        tint[3] = 1.0f;
+        rm::text::appendRect(out.worldOverlay.solid, font, plate.x, plate.y, width, height,
+                             {0.015f, 0.035f, 0.055f, 0.88f});
+        rm::text::appendRect(out.worldOverlay.solid, font, plate.x, plate.y, 2, height, tint);
+        rm::text::appendText(out.label, font.glyphs, buffer, plate.x + 6, plate.bottom() - 6, tint);
         ++drawn;
     }
     return drawn;

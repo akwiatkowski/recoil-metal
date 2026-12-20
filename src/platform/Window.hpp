@@ -280,7 +280,7 @@ public:
     /// Native gestures for input acceptance, with a deterministic polled cursor.
     void sendMouseDrag(float pointX, float pointY, bool release = false, bool shift = false);
     void sendScroll(float points);
-    void sendEscape();
+    void sendKey(char character, unsigned short keyCode, KeyModifiers modifiers = {});
 
     /// This frame's construction sites, and the clock their effects run on.
     /// See Renderer::setConstructions.

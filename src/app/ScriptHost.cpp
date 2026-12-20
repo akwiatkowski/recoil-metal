@@ -100,8 +100,8 @@ function ChangeState(obj, newstate)
 end
 
 local modules = {}
-function __rm_bindUnitBase(unit)
-    modules['/lua/sim/unit.lua'] = { Unit = unit }
+function __rm_bindNativeModule(path, exports)
+    modules[path] = exports
 end
 local function importModule(path)
     path = string.lower(path)

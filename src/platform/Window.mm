@@ -24,6 +24,7 @@ namespace {
         .shift = (flags & NSEventModifierFlagShift) != 0,
         .command = (flags & NSEventModifierFlagCommand) != 0,
         .control = (flags & NSEventModifierFlagControl) != 0,
+        .option = (flags & NSEventModifierFlagOption) != 0,
     };
 }
 
@@ -291,6 +292,15 @@ static std::array<float, 2> viewPointIn(NSView* view, NSPoint windowPoint) {
     NSString* characters = event.charactersIgnoringModifiers;
     if (characters.length == 0) {
         return 0;
+    }
+    // AppKit's charactersIgnoringModifiers still applies Shift. Resolve shifted
+    // number-row symbols against the active keyboard layout, not a US symbol table.
+    if ((event.modifierFlags & NSEventModifierFlagShift) != 0) {
+        NSString* plain = [event charactersByApplyingModifiers:0];
+        if (plain.length == 1) {
+            const unichar digit = [plain characterAtIndex:0];
+            if (digit >= '0' && digit <= '9') return digit;
+        }
     }
     const unichar first = [characters characterAtIndex:0];
     if (first > 127) {
@@ -947,12 +957,18 @@ void Window::sendScroll(float points) {
     CFRelease(raw);
 }
 
-void Window::sendEscape() {
+void Window::sendKey(char character, unsigned short keyCode, KeyModifiers modifiers) {
+    NSEventModifierFlags flags = 0;
+    if (modifiers.shift) flags |= NSEventModifierFlagShift;
+    if (modifiers.control) flags |= NSEventModifierFlagControl;
+    if (modifiers.command) flags |= NSEventModifierFlagCommand;
+    if (modifiers.option) flags |= NSEventModifierFlagOption;
+    NSString* text = [NSString stringWithFormat:@"%c", character];
     for (const auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-        NSEvent* event = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0
+        NSEvent* event = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:flags
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:impl_->window.windowNumber
-            context:nil characters:@"\x1b" charactersIgnoringModifiers:@"\x1b"
-            isARepeat:NO keyCode:53];  // macOS Escape virtual key
+            context:nil characters:text charactersIgnoringModifiers:text
+            isARepeat:NO keyCode:keyCode];
         [impl_->window sendEvent:event];
     }
 }

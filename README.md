@@ -1,6 +1,9 @@
 <!-- Generated and maintained by Claude -->
 # recoil-metal
 
+**Skirmish readiness:** [M2 scenarios](docs/m2-workflows.md) ·
+[unit capability audit](docs/unit-capability-matrix.md).
+
 **Next implementation wave:** [M1 prioritized tickets](docs/m1-next.md) ·
 [first assessment](docs/m1-assessment.md) · [M0–M5 gates](docs/milestones-acceptance.md).
 
@@ -442,7 +445,10 @@ swings when you meant to select is the most disorienting thing an RTS camera can
 | `shift+A`, then right click | attack-move: engage visible enemies on the route, then resume the destination |
 | `P`, then right click | patrol between the unit's starting point and the destination; repeat `P`, then shift-right-click to add a waypoint |
 | shift + any order | queue it behind the ones already given, drawn in the world as you go |
-| `ctrl`+`0`–`9` / `0`–`9` | set a control group / recall it, the dead pruned out on recall |
+| `Ctrl`+digit / digit | replace a group (empty selection clears) / recall survivors; double-tap to center |
+| `Ctrl`+`Shift`+digit / `Ctrl`+`Option`+digit | add the selection to a group / remove it |
+| `Shift`+digit | add a recalled group to the selection |
+| `Q` / hold `Shift` | pin or unpin own army orders / temporarily preview orders. Labels show sequence, action and estimated time. |
 | click a tray cell, then the ground | build: a subtle terrain/water grid appears; the ghost is cyan where the footprint fits and red where it does not. Escape, right-click or a second cell click cancels |
 | click a tray cell, then drag on the ground | build a row: live model silhouettes show every snapped site, initially packed by footprint. Release queues those sites (capped at 128, skips unplaceable ground). The cell stays armed for another row; Escape or right-click disarms |
 | mouse wheel mid-drag | row spacing: up tightens to touching footprints, down spreads to 40 build squares (320 elmos, about 80% of a T2 point defence's range) whatever the footprint. Silhouettes update while held; the camera zoom stays fixed during the drag |

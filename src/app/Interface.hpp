@@ -394,15 +394,16 @@ std::size_t appendConstructionBars(rm::ui::Geometry& out, const UnitScene& scene
     const rm::ui::UiViewport& viewport, rm::UnitTypeIndex ghostType,
     const std::array<float, 2>& site);
 
-/// Predicted "done at" labels for one unit's order queue — a "0:12" worn by each
-/// node, drawn while shift is held. A forecast, not a promise: straight-line travel
+/// Queue position, action and cumulative ETA for each visible node. Sharing occupied
+/// bounds across the army keeps common waypoints legible. Straight-line travel
 /// at rated speed, full build rate, no stalls (`rm::predictedOrderTimes` holds the
 /// math; this only hangs the numbers on the nodes the queue already draws).
 /// Returns the labels drawn so a headless capture can assert the overlay.
 [[nodiscard]] std::size_t appendOrderTimes(
     rm::ui::Geometry& out, const UnitScene& scene, const rm::OrbitCamera& camera,
     const rm::HeightField& field, const rm::text::Font& font,
-    const rm::ui::UiViewport& viewport, rm::UnitIndex slot);
+    const rm::ui::UiViewport& viewport, rm::UnitIndex slot,
+    std::vector<rm::ui::Rect>* occupied = nullptr);
 
 /// FAF's reclaim overlay: while a builder is selected, every cluster of reclaimable
 /// wrecks wears its total — the mass over the field it would pay, in the resource's

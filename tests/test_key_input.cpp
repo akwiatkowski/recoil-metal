@@ -29,13 +29,13 @@ TEST_CASE("a character becomes one semantic event without losing event state") {
 }
 
 TEST_CASE("the semantic vocabulary contains exactly the keys the game binds") {
-    constexpr std::array<std::pair<char, rm::Key>, 28> kBindings{{
+    constexpr std::array<std::pair<char, rm::Key>, 29> kBindings{{
         {'\x1b', rm::Key::Escape},
         {'a', rm::Key::A},           {'d', rm::Key::D},           {'e', rm::Key::E},
         {'c', rm::Key::C},           {'i', rm::Key::I},           {'k', rm::Key::K},
         {'f', rm::Key::F},           {'g', rm::Key::G},           {'l', rm::Key::L},
         {'n', rm::Key::N},
-        {'o', rm::Key::O},
+        {'o', rm::Key::O},           {'q', rm::Key::Q},
         {'p', rm::Key::P},           {'r', rm::Key::R},           {'s', rm::Key::S},
         {'w', rm::Key::W},           {'x', rm::Key::X},           {' ', rm::Key::Space},
         {'0', rm::Key::Digit0},
@@ -46,7 +46,7 @@ TEST_CASE("the semantic vocabulary contains exactly the keys the game binds") {
     for (const auto& [character, key] : kBindings) {
         CHECK(rm::keyForCharacter(character) == key);
     }
-    CHECK_FALSE(rm::keyForCharacter('q').has_value());
+    CHECK_FALSE(rm::keyForCharacter('?').has_value());
 }
 
 TEST_CASE("control-group digits keep their numeric identity") {

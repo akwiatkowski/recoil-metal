@@ -21,6 +21,7 @@ enum class Key : std::uint8_t {
     N,
     O,
     P,
+    Q,
     R,
     S,
     T,
@@ -53,6 +54,7 @@ struct KeyModifiers {
     bool shift = false;
     bool command = false;
     bool control = false;
+    bool option = false;
 };
 /// Whether the per-frame WASD pan poll may steer the camera under these
 /// modifiers. Retail's key contexts ride Ctrl (`defaultKeyMap.lua` Ctrl-W/E/R
@@ -98,6 +100,7 @@ struct KeyEvent {
         case 'l': return Key::L;
         case 'm': return Key::M;
         case 'p': return Key::P;
+        case 'q': return Key::Q;
         case 'r': return Key::R;
         case 's': return Key::S;
         case 't': return Key::T;

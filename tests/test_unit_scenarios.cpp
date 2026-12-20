@@ -1193,10 +1193,22 @@ TEST_CASE("a shift-held queue hangs a predicted time on each node", "[ui][order-
     const auto viewport = rm::ui::UiViewport::authored(1600, 900);
 
     rm::ui::Geometry geometry;
+    std::vector<rm::ui::Rect> occupied;
     const auto count = rm::app::appendOrderTimes(geometry, scenario.scene, camera,
-        scenario.field, font, viewport, mover.index);
+        scenario.field, font, viewport, mover.index, &occupied);
     CHECK(count == 2);
     CHECK(!geometry.label.empty());
+
+    // A formation sharing the same waypoints gets one readable label per node.
+    const auto wing = scenario.spawn(def, 210, 200);
+    auto& wingQueue = scenario.scene.store.orders()[wing.index];
+    for (int z : {200, 300}) {
+        (void)wingQueue.give(rm::sim::Command{
+            .kind = rm::sim::CommandKind::Move, .queued = true,
+            .targetX = rm::sim::Fx::fromInt(300), .targetZ = rm::sim::Fx::fromInt(z)}, true);
+    }
+    CHECK(rm::app::appendOrderTimes(geometry, scenario.scene, camera,
+        scenario.field, font, viewport, wing.index, &occupied) == 0);
 
     rm::ui::Geometry empty;
     CHECK(rm::app::appendOrderTimes(empty, scenario.scene, camera,
@@ -2282,6 +2294,101 @@ TEST_CASE("a build site taken during the approach stops the engineer or joins a 
         CHECK(job.scene.building.size() == 1);  // one extractor, not two
         (void)rm::app::advanceMatch(runner, finishedAt + 1, 0);
         CHECK(job.scene.store.orders()[builder.index].empty());  // the order completed with it
+    }
+}
+
+TEST_CASE("Cybran aircraft finish with stealth off until the player powers it",
+          "[corpus][unit-script][aircraft-stealth]") {
+    const auto archive = rm::test::retailInstall() / "gamedata/units.scd";
+    if (!std::filesystem::exists(archive)) SKIP("retail units.scd required");
+    for (const std::string id : {"URA0303", "URA0304"}) {
+        DYNAMIC_SECTION(id) {
+            Scenario job;
+            REQUIRE(job.content.mountArchive(archive));
+            const auto load = [&](const std::string& name) {
+                const auto path = "/units/" + name + "/" + name + "_unit.bp";
+                const auto bytes = job.content.read(path);
+                REQUIRE(bytes);
+                auto def = rm::unitbp::load(
+                    {reinterpret_cast<const char*>(bytes->data()), bytes->size()}, path);
+                REQUIRE(def);
+                return std::move(*def);
+            };
+            const auto aircraft = load(id);
+            auto& scene = job.scene;
+            scene.armies[0].faction = *rm::data::factionOf(aircraft);
+            scene.intel.configure(2, rm::sim::Fx::fromInt(1024), rm::sim::Fx::fromInt(1024),
+                                  rm::sim::VisionStyle::ForgedAlliance);
+            rm::unitdef::UnitDef radar;
+            radar.name = "radar";
+            radar.health = rm::sim::Mag::fromInt(100);
+            radar.radarRadiusElmos = 800;
+            job.spawn(radar, 850, 300, 1);
+            const auto plane = job.spawn(aircraft, 200, 300);
+            auto runner = job.runner();
+            scene.economies[0].stored = rm::app::kStartingStorage;
+            const auto contact = [&] {
+                return rm::sim::contactKindForUnit(1, plane.index, scene.store,
+                                                   scene.catalog, scene.armies, scene.intel);
+            };
+            const auto toggle = [&](rm::TickIndex tick) {
+                REQUIRE(rm::app::submitCommand(scene, rm::sim::CommandIssue{
+                    .tick = tick, .source = 0, .player = 0,
+                    .kind = rm::sim::CommandKind::ToggleScriptBit, .units = {plane},
+                    .scriptBit = 5}));
+            };
+            SECTION("a factory product is already switched off on its completion tick") {
+                const auto factory = job.spawn(load("URB0302"), 200, 600);
+                REQUIRE(rm::app::issueBuild(scene, factory, 0, 0, scene.store.typeAt(plane.index),
+                                            {}, {}));
+                rm::sim::UnitId product{};
+                const auto deadline = rm::app::gAppTickRate.ticks(rm::sim::Seconds{180});
+                for (int tick = 0; tick < static_cast<int>(deadline); ++tick) {
+                    scene.economies[0].stored = rm::app::kStartingStorage;
+                    (void)rm::app::advanceMatch(runner, tick, 0);
+                    for (const auto& event : scene.events.all())
+                        if (event.kind == rm::sim::EventKind::UnitFinished) product = event.unit;
+                    if (scene.store.alive(product)) break;
+                }
+                REQUIRE(scene.store.alive(product));
+                CHECK(scene.store.scriptBitDisabled(product, 5));
+                CHECK_FALSE(scene.store.maintenanceActive(product));
+            }
+            SECTION("a first-tick order overrides the build default") {
+                toggle(0);
+                (void)rm::app::advanceMatch(runner, 0, 0);
+                CHECK_FALSE(contact());
+                CHECK(scene.store.maintenanceActive(plane));
+            }
+            SECTION("power, save, and recycle the slot") {
+                (void)rm::app::advanceMatch(runner, 0, 0);
+                REQUIRE(contact() == rm::sim::ContactKind::Radar);
+                CHECK_FALSE(scene.store.maintenanceActive(plane));
+                CHECK(scene.economies[0].stored.energy == rm::app::kStartingStorage.energy);
+                toggle(1);
+                (void)rm::app::advanceMatch(runner, 1, 0);
+                REQUIRE_FALSE(contact());
+                CHECK(scene.store.maintenanceActive(plane));
+                CHECK(scene.economies[0].stored.energy < rm::app::kStartingStorage.energy);
+
+                const auto saved = rm::sim::SaveState::decode(rm::sim::SaveState::encode({
+                    .tick = 2, .units = scene.store.snapshot()}));
+                REQUIRE(saved);
+                scene.store = rm::sim::UnitStore{saved->units};
+                auto continued = job.runner();
+                (void)rm::app::advanceMatch(continued, 2, 0);
+                CHECK_FALSE(contact());
+                CHECK(scene.store.maintenanceActive(plane));
+
+                scene.store.destroy(plane);
+                const auto next = job.spawn(aircraft, 200, 300);
+                REQUIRE(next.index == plane.index);
+                REQUIRE(next.generation != plane.generation);
+                (void)rm::app::advanceMatch(continued, 3, 0);
+                CHECK(contact() == rm::sim::ContactKind::Radar);
+                CHECK_FALSE(scene.store.maintenanceActive(next));
+            }
+        }
     }
 }
 

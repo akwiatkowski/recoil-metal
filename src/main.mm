@@ -284,6 +284,30 @@ int main(int argc, const char* argv[]) {
                            count > 0 ? count : 1, foes > 0 ? foes : 6,
                            gapSigned != 0.0 ? static_cast<float>(gapSigned) : 120.0f);
             }
+            if (hasFlag(argc, argv, "--stress-4v4")) {
+                // Eight alternating seats. Each holds a sector of the same
+                // front; hover tanks can fight on either side of the strait.
+                if (units.armies.size() != 8 || parseCount(argc, argv, "--alliances") != 2)
+                    throw std::invalid_argument{"--stress-4v4 requires eight armies and two alliances"};
+                // The 16-rank trial dipped below 1000 survivors at tick 55.
+                constexpr int columns = 12, ranks = 20; // 1920 tanks across eight armies
+                constexpr float spacing = 16; // two ogrids, clear of adjacent hulls
+                const float cx = map->field.widthElmos() / 2;
+                const float cz = map->field.depthElmos() / 2;
+                for (const auto& army : units.armies) {
+                    const float side = army.alliance == 0 ? -1.f : 1.f;
+                    for (int i = 0; i < columns * ranks; ++i) {
+                        const int lane = army.index / 2 * columns + i % columns;
+                        const float x = cx + (static_cast<float>(lane) - 2 * columns + 0.5f) * spacing;
+                        const float z = cz + side * (static_cast<float>(i / columns) + 1) * spacing;
+                        if (!spawnUnit(units, content, map->field, "/units/UAL0201/UAL0201_unit.bp",
+                                       {x, 0, z}, army, rm::sim::fxBearing({}, rm::sim::fxFromFloat(-side))))
+                            throw std::runtime_error{"failed to stage 4v4 benchmark"};
+                    }
+                }
+                std::printf("4v4: %d hover tanks per army, %zu live units\n",
+                            columns * ranks, units.store.liveCount());
+            }
             if (!allUnitsShowcase) {
                 orderFirstExtractors(units, map->markers, content, map->field, passability);
             }

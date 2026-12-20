@@ -10,20 +10,24 @@ namespace rm::app {
 
 struct UnitScene;
 
-// Only the two stock device classes deriving directly from Unit are hosted.
-// Other units retain their native implementation; do not run both paths.
+// Only stock classes with supported lifecycle hooks are hosted. Weapons,
+// intel and upkeep remain native; Lua writes the same state as player orders.
 class UnitScripts {
 public:
-    void advance(UnitScene& scene, const vfs::Vfs& content, TickIndex tick);
+    void beginTick(UnitScene& scene, const vfs::Vfs& content, TickIndex tick);
+    void advance(const sim::UnitStore& store, TickIndex tick);
+    void onBuilt(UnitScene& scene, const vfs::Vfs& content, sim::UnitId id);
 
 private:
     struct Instance {
         sim::UnitId id;
         int ref;
     };
-    void start(sim::UnitStore& store, sim::UnitId id, const std::string& path);
+    void registerTypes(const UnitScene& scene, const vfs::Vfs& content);
+    void start(UnitScene& scene, sim::UnitId id, const std::string& path, bool built);
     void retire(const sim::UnitStore& store);
 
+    bool firstTick_ = true;
     std::size_t checkedTypes_ = 0;
     std::map<UnitTypeIndex, std::string> modules_;
     std::unique_ptr<ScriptHost> host_;

@@ -15,6 +15,9 @@ L1 = rule test, L2 = simulated workflow, L3 = end-to-end app automation, L4 = un
 | M4 Multiplayer | Start after M0, independently of M2/M3. Exercise local peers, then 2/4/8 players across machines and supported architectures, including an hour-long match. Reject mismatched inputs before start; inject latency, loss, reordering, duplicate packets, disconnect and deliberate state corruption. | Retain per-peer logs and network settings; identical committed ticks, controlled disconnect, first divergent tick and subsystem on forced fault. Offline replay alone cannot pass. |
 | M5 Community release | M0–M4 green on release build. Fresh users install, locate owned assets, play, save, reload, join and uninstall on each supported platform. Sustain 4v4 above 20 fps at 1,000+ units on declared reference hardware. | Independent install notes, package/license manifest, crash and frame-time reports, versioned compatibility list and known exceptions |
 
+See [M2 cases](m2-workflows.md) and the [4v4 assessment](performance-4v4.md).
+The live benchmark is a workload sample, not release certification.
+
 ## Evidence audit
 
 Run from the repo root with `mise exec --`. Use a Release build, `RM_FA_ROOT` pointing at an owned install, and the extracted corpus described in the README. Keep logs, replays and captures under a fresh ignored build directory. Never commit game data.
